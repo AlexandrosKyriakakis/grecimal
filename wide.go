@@ -10,18 +10,18 @@ func div(d, e Decimal) Decimal {
 		return d.divFast(e)
 	}
 	if runtime.GOARCH == "arm64" && e.hi == 0 && e.Prec() <= d.Prec() {
-		lo, mid, top := d.scaled(MaxPrec + e.Prec())
+		lo, mid, top := d.scaled(maxPrec + e.Prec())
 		if top < e.lo {
 			qh, ql, _ := divide64(top, mid, lo, e.lo)
-			return decimal(ql, qh, (d.flags^e.flags)&negative|MaxPrec)
+			return decimal(ql, qh, (d.flags^e.flags)&negative|maxPrec)
 		}
 	}
 	return divScaled(d, e)
 }
 
 func divScaled(d, e Decimal) Decimal {
-	for p := uint32(MaxPrec); ; p-- {
-		m := &divScales[(divOffset+e.flags-d.flags+p-MaxPrec)&63]
+	for p := uint32(maxPrec); ; p-- {
+		m := &divScales[(divOffset+e.flags-d.flags+p-maxPrec)&63]
 		mid, lo := bits.Mul64(d.lo, m.lo)
 		top, x := bits.Mul64(d.hi, m.lo)
 		mid, c := bits.Add64(mid, x, 0)

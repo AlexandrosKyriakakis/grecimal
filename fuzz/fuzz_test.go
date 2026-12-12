@@ -1,6 +1,7 @@
 package fuzz
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/AlexandrosKyriakakis/grecimal"
@@ -14,6 +15,7 @@ func FuzzDecimal(f *testing.F) {
 		hi, lo uint64
 		prec   uint8
 	}{
+		{false, 0, 0, 0},
 		{false, 0, 37, 0},
 		{true, 0, 12575, 2},
 		{false, 0, 7531849, 6},
@@ -35,16 +37,20 @@ func FuzzDecimal(f *testing.F) {
 	f.Fuzz(func(t *testing.T, an bool, ah, al uint64, ap uint8, bn bool, bh, bl uint64, bp uint8) {
 		operand := func(neg bool, hi, lo uint64, prec uint8) (grecimal.Decimal, z.Decimal, u.Decimal) {
 			prec %= 20
-			g := grecimal.NewFromHiLo(neg, hi, lo, prec)
-			zero, _ := z.NewFromHiLo(neg, hi, lo, prec)
+			g, err := grecimal.NewFromHiLo(neg, hi, lo, prec)
+			zero, want := z.NewFromHiLo(neg, hi, lo, prec)
+			compare(t, "NewFromHiLo", result(g, err), result(zero, want))
 			other, _ := u.NewFromHiLo(neg, hi, lo, prec)
 			check(t, "String", g, zero, other)
 			var buf [48]byte
-			if text := g.Append(buf[:0]); string(text) != zero.String() {
-				t.Fatalf("Append: grecimal=%s zerodecimal=%s udecimal=%s", text, zero.String(), other.String())
+			text, err := g.AppendText(buf[:1])
+			wantText, want := zero.AppendText([]byte{0})
+			refText, ref := other.AppendText([]byte{0})
+			if err != want || err != ref || !bytes.Equal(text, wantText) || !bytes.Equal(text, refText) {
+				t.Fatalf("AppendText: grecimal=%q zerodecimal=%q udecimal=%q", text, wantText, refText)
 			}
 			s := zero.StringFixed(prec)
-			check(t, "NewFromString", grecimal.NewFromString(s), z.RequireFromString(s), u.MustParse(s))
+			compare(t, "NewFromString", result(grecimal.NewFromString(s)), result(z.NewFromString(s)), u.MustParse(s))
 			return g, zero, other
 		}
 		a, za, ua := operand(an, ah, al, ap)
@@ -55,30 +61,36 @@ func FuzzDecimal(f *testing.F) {
 		if got, want, ref := a.Equal(b), za.Equal(zb), ua.Equal(ub); got != want || got != ref || b.Equal(a) != got {
 			t.Fatalf("Equal: grecimal=%v zerodecimal=%v udecimal=%v", got, want, ref)
 		}
-		if r, err := za.Add(zb); err == nil {
-			check(t, "Add", a.Add(b), r, ua.Add(ub))
-		}
-		if r, err := za.Sub(zb); err == nil {
-			check(t, "Sub", a.Sub(b), r, ua.Sub(ub))
-		}
-		if r, err := za.Mul(zb); err == nil {
-			check(t, "Mul", a.Mul(b), r, ua.Mul(ub))
-		}
-		if r, err := za.Div(zb); err == nil {
-			check(t, "Div", a.Div(b), r, ua.MustDiv(ub).Trunc(r.Prec()))
-		}
-		if r, err := za.Mod(zb); err == nil {
-			check(t, "Mod", a.Mod(b), r, ua.MustMod(ub))
-		}
+		compare(t, "Add", result(a.Add(b)), result(za.Add(zb)), ua.Add(ub))
+		compare(t, "Sub", result(a.Sub(b)), result(za.Sub(zb)), ua.Sub(ub))
+		compare(t, "Mul", result(a.Mul(b)), result(za.Mul(zb)), ua.Mul(ub))
+		division(t, a, b, za, zb, ua, ub)
 		p := bp % 20
 		check(t, "Round", a.Round(p), za.Round(p), ua.RoundHAZ(p))
 		check(t, "RoundBank", a.RoundBank(p), za.RoundBank(p), ua.RoundBank(p))
+		check(t, "RoundUp", a.RoundUp(p), za.RoundUp(p), ua.RoundAwayFromZero(p))
 		check(t, "Truncate", a.Truncate(p), za.Truncate(p), ua.Trunc(p))
 		i := int64(bl)
-		if r, err := z.Sum(za, zb, z.NewFromInt(i)); err == nil {
-			check(t, "Sum", grecimal.Sum([]grecimal.Decimal{a, b, grecimal.NewFromInt(i)}), r, ua.Add(ub).Add(u.MustFromInt64(i, 0)))
-		}
+		compare(t, "Sum", result(grecimal.Sum(a, b, grecimal.NewFromInt(i))), result(z.Sum(za, zb, z.NewFromInt(i))), ua.Add(ub).Add(u.MustFromInt64(i, 0)))
 	})
+}
+
+func division(t *testing.T, a, b grecimal.Decimal, za, zb z.Decimal, ua, ub u.Decimal) {
+	q, r, err := a.QuoRem(b)
+	zq, zr, ze := za.QuoRem(zb)
+	uq, ur, ue := ua.QuoRem(ub)
+	ud, de := ua.Div(ub)
+	if (ze == z.ErrDivideByZero) != (ue == u.ErrDivideByZero) || de != ue {
+		t.Fatalf("QuoRem: zerodecimal=%v udecimal=%v Div=%v", ze, ue, de)
+	}
+	compare(t, "QuoRem quotient", result(q, err), result(zq, ze), uq)
+	compare(t, "QuoRem remainder", result(r, err), result(zr, ze))
+	compare(t, "Mod", result(a.Mod(b)), result(za.Mod(zb)))
+	if ze == nil {
+		check(t, "Mod", r, zr, ur)
+	}
+	zd := result(za.Div(zb))
+	compare(t, "Div", result(a.Div(b)), zd, ud.Trunc(zd.value.Prec()))
 }
 
 func FuzzColumn(f *testing.F) {
@@ -107,17 +119,17 @@ func FuzzColumn(f *testing.F) {
 		for i, v := range x.Coeffs {
 			a, b := z.MustNew(v, -int32(x.Prec)), z.MustNew(y.Coeffs[i], -int32(y.Prec))
 			c, d := u.MustFromInt64(v, x.Prec), u.MustFromInt64(y.Coeffs[i], y.Prec)
-			gs[i] = grecimal.New(v, x.Prec)
+			gs[i] = grecimal.MustNew(v, -int32(x.Prec))
 			zs[i] = a
 			us = us.Add(c)
 			zd = zd.MustAdd(a.MustMul(b))
 			ud = ud.Add(c.Mul(d))
-			check(t, "Column.Add", grecimal.New(sums.Coeffs[i], sums.Prec), a.MustAdd(b), c.Add(d))
-			check(t, "Column.Sub", grecimal.New(diffs.Coeffs[i], diffs.Prec), a.MustSub(b), c.Sub(d))
-			check(t, "Column.Mul", grecimal.New(products.Coeffs[i], products.Prec), a.MustMul(b), c.Mul(d))
+			check(t, "Column.Add", grecimal.MustNew(sums.Coeffs[i], -int32(sums.Prec)), a.MustAdd(b), c.Add(d))
+			check(t, "Column.Sub", grecimal.MustNew(diffs.Coeffs[i], -int32(diffs.Prec)), a.MustSub(b), c.Sub(d))
+			check(t, "Column.Mul", grecimal.MustNew(products.Coeffs[i], -int32(products.Prec)), a.MustMul(b), c.Mul(d))
 		}
 		total := z.MustSum(zs[0], zs[1:]...)
-		check(t, "Sum", grecimal.Sum(gs), total, us)
+		check(t, "Sum", grecimal.MustSum(gs[0], gs[1:]...), total, us)
 		check(t, "Column.Sum", x.Sum(), total, us)
 		check(t, "Column.Dot", x.Dot(y), zd, ud)
 
@@ -126,7 +138,7 @@ func FuzzColumn(f *testing.F) {
 		var mixed, wide u.Decimal
 		for i, v := range x.Coeffs {
 			prec := data[2*i+1] % 20
-			gs[i] = grecimal.New(v, prec)
+			gs[i] = grecimal.MustNew(v, -int32(prec))
 			zs[i] = z.MustNew(v, -int32(prec))
 			mixed = mixed.Add(u.MustFromInt64(v, prec))
 			a, b := v*4_500_001, y.Coeffs[i]*960_013
@@ -134,7 +146,7 @@ func FuzzColumn(f *testing.F) {
 			dot = dot.MustAdd(z.MustNew(a, -int32(x.Prec)).MustMul(z.MustNew(b, -int32(y.Prec))))
 			wide = wide.Add(u.MustFromInt64(a, x.Prec).Mul(u.MustFromInt64(b, y.Prec)))
 		}
-		check(t, "Sum", grecimal.Sum(gs), z.MustSum(zs[0], zs[1:]...), mixed)
+		check(t, "Sum", grecimal.MustSum(gs[0], gs[1:]...), z.MustSum(zs[0], zs[1:]...), mixed)
 		check(t, "Column.Dot", x.Dot(y), dot, wide)
 	})
 }
@@ -148,14 +160,59 @@ func check(t *testing.T, op string, g grecimal.Decimal, zero z.Decimal, other u.
 
 func FuzzDivMod(f *testing.F) {
 	f.Add(uint32(1722534513), uint32(871203), uint8(8), uint8(4))
+	f.Add(uint32(123456), uint32(0), uint8(6), uint8(2))
 	f.Add(uint32(5912597), uint32(51327333), uint8(4), uint8(6))
 	f.Fuzz(func(t *testing.T, x, y uint32, p, q uint8) {
-		a, b := int64(x>>1), int64(y>>2)+1
+		a, b := int64(x>>1), int64(y>>2)
 		p, q = p%10, q%10
-		da, db := grecimal.New(a, p), grecimal.New(b, q)
+		da, db := grecimal.MustNew(a, -int32(p)), grecimal.MustNew(b, -int32(q))
 		za, zb := z.MustNew(a, -int32(p)), z.MustNew(b, -int32(q))
 		ua, ub := u.MustFromInt64(a, p), u.MustFromInt64(b, q)
-		check(t, "Div", da.Div(db), za.MustDiv(zb), ua.MustDiv(ub))
-		check(t, "Mod", da.Mod(db), za.MustMod(zb), ua.MustMod(ub))
+		division(t, da, db, za, zb, ua, ub)
 	})
+}
+
+type reply[T any] struct {
+	value T
+	err   error
+}
+
+func result[T any](v T, err error) reply[T] { return reply[T]{v, err} }
+
+var equivalent = map[error]error{
+	nil:                      nil,
+	z.ErrOverflow:            grecimal.ErrOverflow,
+	z.ErrDivideByZero:        grecimal.ErrDivideByZero,
+	z.ErrUnderflow:           grecimal.ErrUnderflow,
+	z.ErrInexact:             grecimal.ErrInexact,
+	z.ErrInvalidRoundingMode: grecimal.ErrInvalidRoundingMode,
+	z.ErrPrecOutOfRange:      grecimal.ErrPrecOutOfRange,
+	z.ErrEmptyString:         grecimal.ErrEmptyString,
+	z.ErrMaxStrLen:           grecimal.ErrMaxStrLen,
+	z.ErrInvalidFormat:       grecimal.ErrInvalidFormat,
+	z.ErrInvalidBinaryData:   grecimal.ErrInvalidBinaryData,
+	z.ErrJSONNull:            grecimal.ErrJSONNull,
+	z.ErrScanFloat:           grecimal.ErrScanFloat,
+	z.ErrScanNil:             grecimal.ErrScanNil,
+	z.ErrScanType:            grecimal.ErrScanType,
+	z.ErrInvalidFloat:        grecimal.ErrInvalidFloat,
+	z.ErrIntPartOverflow:     grecimal.ErrIntPartOverflow,
+}
+
+func compare(t *testing.T, op string, got reply[grecimal.Decimal], want reply[z.Decimal], ref ...u.Decimal) {
+	if err, ok := equivalent[want.err]; !ok || got.err != err {
+		t.Fatalf("%s: grecimal=%v zerodecimal=%v", op, got.err, want.err)
+	}
+	n, h, l, p := got.value.ToHiLo()
+	zn, zh, zl, zp := want.value.ToHiLo()
+	if n != zn || h != zh || l != zl || p != zp {
+		t.Fatalf("%s: grecimal=%#v zerodecimal=%#v", op, got.value, want.value)
+	}
+	if len(ref) > 0 {
+		if got.err == nil {
+			check(t, op, got.value, want.value, ref[0])
+		} else if _, _, _, _, fits := ref[0].ToHiLo(); got.err == grecimal.ErrOverflow && fits {
+			t.Fatalf("%s: unexpected overflow, udecimal=%s", op, ref[0])
+		}
+	}
 }

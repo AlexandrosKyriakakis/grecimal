@@ -3,9 +3,25 @@ package grecimal
 import (
 	"math/bits"
 	"runtime"
-	"strings"
 	"unsafe"
 )
+
+const zeros = 0x3030_3030_3030_3030
+const maxParseLen = 200
+
+func NewFromString(s string) (Decimal, error) { return parseDecimal(s, false) }
+
+func NewFromStringTrunc(s string) (Decimal, error) { return parseDecimal(s, true) }
+
+func ParseBytes(b []byte) (Decimal, error) {
+	return NewFromString(unsafe.String(unsafe.SliceData(b), len(b)))
+}
+
+func ParseBytesTrunc(b []byte) (Decimal, error) {
+	return NewFromStringTrunc(unsafe.String(unsafe.SliceData(b), len(b)))
+}
+
+func RequireFromString(s string) Decimal { return must(NewFromString(s)) }
 
 func digits8(w uint64) uint64 {
 	p := (w & 0x0f0f0f0f0f0f0f0f) * 2561
@@ -17,197 +33,208 @@ func digits8(w uint64) uint64 {
 	return ((q & 0xffff0000ffff0000) >> 16) * (10_000<<32 | 1) >> 32
 }
 
+func digitWord(s string, i int) uint64 {
+	return *(*uint64)(unsafe.Add(unsafe.Pointer(unsafe.StringData(s)), i)) ^ zeros
+}
+
+func nonDigits(w uint64) uint64 {
+	return (w | (w + 0x7676767676767676)) & 0x8080808080808080
+}
+
 func squash(w, dot uint64) uint64 {
-	return w<<8 ^ (w<<8^w)&-(dot<<4)
+	return w<<8 ^ (w<<8^w)&-(dot<<1)
 }
 
-func NewFromString(s string) Decimal {
-	return decode(s, parseShort, parseWide)
-}
-
-func decode(s string, small, large func(string) Decimal) Decimal {
-	if len(s) < 9 || len(s) > 17 || s[len(s)-1] == '0' {
-		return large(s)
+func parseDecimal(s string, trunc bool) (Decimal, error) {
+	if len(s) == 0 {
+		return Decimal{}, ErrEmptyString
 	}
-	return small(s)
-}
-
-func parseShort(s string) Decimal { return unsigned(s, parseNarrow, parseSigned) }
-
-func unsigned(s string, small, signed func(string) Decimal) Decimal {
-	if s[0] >= '0' && len(s) <= 16 {
-		return small(s)
+	if len(s) > maxParseLen {
+		return Decimal{}, ErrMaxStrLen
 	}
-	return signed(s)
-}
-
-func parseSigned(s string) Decimal { return signed(s, parseNarrow, parseWide) }
-
-func signed(s string, small, large func(string) Decimal) Decimal {
-	if len(s) < 10 || s[0] > '-' {
-		return large(s)
-	}
-	d := small(s[1:])
-	if s[0] == '-' {
-		d.flags |= negative
-	}
-	return d
-}
-
-const zeros = 0x3030_3030_3030_3030
-const dots = 0x1010101010101010
-
-type digitPair struct {
-	a, b, factor uint64
-	prec         int
-}
-
-type splitDigits func(uint64, uint64, int) digitPair
-
-func parseNarrow(s string) Decimal { return parseLoad(s, parsePair, parseJoin) }
-
-func parseLoad(s string, split splitDigits, join func(digitPair) Decimal) Decimal {
-	p := unsafe.Pointer(unsafe.StringData(s))
-	v := split(*(*uint64)(p), *(*uint64)(unsafe.Add(p, len(s)-8)), len(s))
-	v.a <<= uint(-len(s)*8) & 63
-	return join(v)
-}
-
-func parsePair(a, b uint64, n int) digitPair {
-	return parseRight(a, b, n, parseLeft)
-}
-
-func parseRight(a, b uint64, n int, left splitDigits) digitPair {
-	if dot := ^b & dots; dot != 0 {
-		return digitPair{a, squash(b, dot), 10_000_000, bits.LeadingZeros64(dot) >> 3}
-	}
-	return left(a, b, n)
-}
-
-func parseLeft(a, b uint64, n int) digitPair {
-	p := 0
-	if dot := ^a & dots; dot != 0 {
-		a = squash(a, dot)
-		p = n - 8 + bits.LeadingZeros64(dot)>>3
-	}
-	return digitPair{a, b, 100_000_000, p}
-}
-
-func parseJoin(v digitPair) Decimal {
-	return Decimal{lo: digits8(v.a)*v.factor + digits8(v.b), flags: uint32(v.prec)}
-}
-
-func parse(s string) Decimal
-
-func parseWide(s string) Decimal { return parseSelect(s, parseNative, parseScalar) }
-
-func parseSelect(s string, fast, slow func(string) Decimal) Decimal {
-	if (useAVX512 || runtime.GOARCH == "arm64" && runtime.GOOS == "darwin") && uint(len(s)-8) <= 24 && (len(s) <= 16 || s[len(s)-1] != '0') {
-		if runtime.GOARCH == "arm64" || len(s) != 8 || s[0] > '-' {
-			return fast(s)
+	var sign uint32
+	if s[0] == '-' || s[0] == '+' {
+		if s[0] == '-' {
+			sign = negative
 		}
-	}
-	return slow(s)
-}
-
-func parseNative(s string) Decimal { return parse(s) }
-
-func parseScalar(s string) Decimal {
-	if len(s) > 16 && len(s) <= 40 && s[len(s)-1] != '0' {
-		return parseLong(s)
-	}
-	return parseOther(s)
-}
-
-func parseOther(s string) Decimal {
-	var flags uint32
-	if s[0] == '-' {
-		flags = negative
-	}
-	if s[0] <= '-' {
 		s = s[1:]
 	}
-	if len(s) > 16 {
-		if s[len(s)-1] == '0' && strings.IndexByte(s, '.') >= 0 {
-			for s[len(s)-1] == '0' {
-				s = s[:len(s)-1]
-			}
-		}
-		if len(s) > 16 {
-			d := parseLong(s[max(0, len(s)-40):])
-			return decimal(d.lo, d.hi, d.flags|flags)
-		}
+	n := len(s)
+	if n == 0 || s[0]-'0' > 9 {
+		return Decimal{}, ErrInvalidFormat
 	}
-	var d Decimal
-	if len(s) == 8 {
-		w := *(*uint64)(unsafe.Pointer(unsafe.StringData(s)))
-		if dot := ^w & dots; dot != 0 {
-			d.flags = uint32(bits.LeadingZeros64(dot) >> 3)
-			w = squash(w, dot)
-		}
-		d.lo = digits8(w)
-	} else if len(s) >= 9 {
-		d = parseNarrow(s)
-	} else {
-		for i := range len(s) {
-			if s[i] == '.' {
-				d.flags = uint32(len(s) - i - 1)
+	if n <= 8 {
+		var lo uint64
+		var p int
+		for i := range n {
+			if v := s[i] - '0'; v <= 9 {
+				lo = lo*10 + uint64(v)
+			} else if s[i] == '.' && p == 0 && i+1 < n {
+				p = n - 1 - i
 			} else {
-				d.lo = d.lo*10 + uint64(s[i]-'0')
+				return parseLiteral(s, sign, trunc)
 			}
 		}
+		for p > 0 && lo%10 == 0 {
+			lo /= 10
+			p--
+		}
+		return decimal(lo, 0, sign|uint32(p)), nil
 	}
-	for d.flags != 0 && d.lo%10 == 0 {
-		d.lo /= 10
-		d.flags--
+	if n > 32 || s[n-1]-'1' > 8 {
+		return parseLiteral(s, sign, trunc)
 	}
-	return decimal(d.lo, 0, d.flags|flags)
+	if n > 16 {
+		v := parse(wideWords(s))
+		if v.Prec() > MaxPrec {
+			return parseLiteral(s, sign, trunc)
+		}
+		v.flags |= sign
+		return v, nil
+	}
+	a, b := digitWord(s, 0)<<(uint(-8*n)&63), digitWord(s, n-8)
+	u, v := nonDigits(a), nonDigits(b)
+	factor := uint64(100_000_000)
+	if v != 0 {
+		if u|v&(v-1) != 0 || byte(b>>(bits.TrailingZeros64(v)&56)) != '.'^'0' {
+			return parseLiteral(s, sign, trunc)
+		}
+		b = squash(b, v)
+		factor = 10_000_000
+		sign |= uint32(bits.LeadingZeros64(v) >> 3)
+	} else if u != 0 {
+		if u&(u-1) != 0 || byte(a>>(bits.TrailingZeros64(u)&56)) != '.'^'0' {
+			return parseLiteral(s, sign, trunc)
+		}
+		a = squash(a, u)
+		sign |= 8 + uint32(bits.LeadingZeros64(u)>>3)
+	}
+	return Decimal{lo: digits8(a)*factor + digits8(b), flags: sign}, nil
 }
 
-func parseLong(s string) Decimal {
-	n := len(s)
-	ptr := unsafe.Pointer(unsafe.StringData(s))
-	load := func(i int) uint64 { return *(*uint64)(unsafe.Add(ptr, i)) }
-	var flags uint32
-	w := load(0)
-	if uint8(w) == '-' {
-		flags = negative
+func parse(a, b, c, d uint64) Decimal
+
+func wideWords(s string) (a, b, c, d uint64) {
+	b = digitWord(s, 0) << (uint(-8*len(s)) & 63)
+	if len(s) > 24 {
+		a, b = b, digitWord(s, len(s)-24)
 	}
-	if uint8(w) <= '-' {
-		w = w&^255 | '0'
+	c, d = digitWord(s, len(s)-16), digitWord(s, len(s)-8)
+	return
+}
+
+func parseOther(a, b, c, d uint64) Decimal {
+	u, v, w := nonDigits(b), nonDigits(c), nonDigits(d)
+	bad := u>>2 | v>>1 | w
+	if nonDigits(a) != 0 || bad&(bad-1) != 0 {
+		return Decimal{flags: 255}
 	}
-	first := (w^zeros)<<(uint(-n*8)&63) ^ zeros
-	a, b := uint64(0), first
-	if n > 24 {
-		a, b = first, load(n-24)
-	}
-	if n > 32 {
-		a = load(n - 32)
-	}
-	c, d := load(n-16), load(n-8)
-	x, y, scale := divisors[8], divisors[8], divisors[16]
-	if dot := ^b & dots; dot != 0 {
-		b, x = squash(b, dot), divisors[7]
-		flags |= 16 + uint32(bits.LeadingZeros64(dot)>>3)
-	} else if dot := ^c & dots; dot != 0 {
-		c, scale = squash(c, dot), divisors[15]
-		flags |= 8 + uint32(bits.LeadingZeros64(dot)>>3)
-	} else if dot := ^d & dots; dot != 0 {
-		d, y, scale = squash(d, dot), divisors[7], divisors[15]
-		flags |= uint32(bits.LeadingZeros64(dot) >> 3)
+	x, y, scale := uint64(1e8), uint64(1e8), uint64(1e16)
+	var p uint32
+	if bad != 0 {
+		i := bits.LeadingZeros64(bad)
+		p = uint32(i/8 + (i&3)*8)
+		if byte([3]uint64{d, c, b}[i&3]>>(56-(i&56))) != '.'^'0' {
+			return Decimal{flags: 255}
+		}
+		switch {
+		case u != 0:
+			b, x = squash(b, u), 1e7
+		case v != 0:
+			c, scale = squash(c, v), 1e15
+		default:
+			d, y, scale = squash(d, w), 1e7, 1e15
+		}
 	}
 	hi, lo := bits.Mul64(digits8(a)*x+digits8(b), scale)
 	lo, carry := bits.Add64(lo, digits8(c)*y+digits8(d), 0)
-	hi += carry
-	if n > 32 {
-		upper := digits8(first)
-		f := &divScales[(divOffset+13)&63]
-		if x != 1e8 || scale != 1e16 {
-			f = &divScales[(divOffset+12)&63]
+	return Decimal{lo, hi + carry, p}
+}
+
+func parseLiteral(s string, sign uint32, trunc bool) (Decimal, error) {
+	var digits [maxParseLen]byte
+	n, point, i := 0, -1, 0
+	for ; i < len(s); i++ {
+		c := s[i]
+		if c-'0' <= 9 {
+			digits[n] = c
+			n++
+		} else if c == '.' && point < 0 {
+			point = n
+		} else {
+			break
 		}
-		h, l := bits.Mul64(f.lo, upper)
-		lo, carry = bits.Add64(lo, l, 0)
-		hi += h + f.hi*upper + carry
 	}
-	return decimal(lo, hi, flags)
+	if n == point {
+		return Decimal{}, ErrInvalidFormat
+	}
+	p := 0
+	if point >= 0 {
+		p = n - point
+	}
+	if i < len(s) {
+		if s[i] != 'e' && s[i] != 'E' {
+			return Decimal{}, ErrInvalidFormat
+		}
+		i++
+		neg := i < len(s) && s[i] == '-'
+		if neg || i < len(s) && s[i] == '+' {
+			i++
+		}
+		if i == len(s) {
+			return Decimal{}, ErrInvalidFormat
+		}
+		exp := 0
+		for ; i < len(s); i++ {
+			d := s[i] - '0'
+			if d > 9 {
+				return Decimal{}, ErrInvalidFormat
+			}
+			if exp <= maxParseLen+39 {
+				exp = exp*10 + int(d)
+			}
+		}
+		if neg {
+			exp = -exp
+		}
+		p -= exp
+	}
+	if trunc && p > int(MaxPrec) {
+		n -= p - int(MaxPrec)
+		p = int(MaxPrec)
+	}
+	start := 0
+	for start < n && digits[start] == '0' {
+		start++
+	}
+	if start >= n {
+		return Decimal{}, nil
+	}
+	for p > 0 && digits[n-1] == '0' {
+		n--
+		p--
+	}
+	end := n - min(p, 0)
+	if end-start > 39 {
+		return Decimal{}, ErrOverflow
+	}
+	var lo, hi uint64
+	for i := start; i < end; i++ {
+		var digit uint64
+		if i < n {
+			digit = uint64(digits[i] - '0')
+		}
+		h, l := bits.Mul64(lo, 10)
+		top, mid := bits.Mul64(hi, 10)
+		var c uint64
+		lo, c = bits.Add64(l, digit, 0)
+		hi, c = bits.Add64(mid, h, c)
+		if top|c != 0 {
+			return Decimal{}, ErrOverflow
+		}
+	}
+	if p > int(MaxPrec) {
+		return Decimal{}, ErrPrecOutOfRange
+	}
+	return Decimal{lo, hi, sign | uint32(max(p, 0))}, nil
 }

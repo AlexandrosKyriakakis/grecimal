@@ -2,18 +2,17 @@
 
 #define RUST(fn) SUB $16, RSP; CALL fn(SB); ADD $16, RSP
 
-TEXT ·sum(SB),$0-48
-	MOVD xs_base+0(FP), R0
-	MOVD xs_len+8(FP), R1
-	MOVD $ret+24(FP), R8
+TEXT ·sum(SB),NOSPLIT,$0-40
+	MOVD ptr+0(FP), R0
+	MOVD n+8(FP), R1
+	MOVD $ret+16(FP), R8
 	RUST(gre_sum)
 	RET
 
-TEXT ·parse(SB),NOSPLIT|NOFRAME,$0-40
+TEXT ·parse(SB),NOSPLIT|NOFRAME,$0-56
 #ifdef GOOS_darwin
-	MOVD s_base+0(FP), R0
-	MOVD s_len+8(FP), R1
-	MOVD $ret+16(FP), R8
+	MOVD $a+0(FP), R0
+	MOVD $ret+32(FP), R8
 	B gre_parse(SB)
 #else
 	B ·parseOther(SB)

@@ -27,18 +27,17 @@ TEXT ·avx512(SB),NOSPLIT,$0-1
 	MOVB $VECTOR, ret+0(FP)
 	RET
 
-TEXT ·sum(SB),$0-48
-	LEAQ ret+24(FP), DI
-	MOVQ xs_base+0(FP), SI
-	MOVQ xs_len+8(FP), DX
+TEXT ·sum(SB),NOSPLIT,$0-40
+	LEAQ ret+16(FP), DI
+	MOVQ ptr+0(FP), SI
+	MOVQ n+8(FP), DX
 	RUST(gre_sum)
 	RET
 
-TEXT ·parse(SB),NOSPLIT|NOFRAME,$0-40
+TEXT ·parse(SB),NOSPLIT|NOFRAME,$0-56
 #ifdef gre_parse
-	LEAQ ret+16(FP), DI
-	MOVQ s_base+0(FP), SI
-	MOVQ s_len+8(FP), DX
+	LEAQ ret+32(FP), DI
+	LEAQ a+0(FP), SI
 	JMP gre_parse(SB)
 #else
 	JMP ·parseOther(SB)

@@ -19,7 +19,7 @@ func newPower(d, hi, lo, odd, rem uint64, k int) power {
 	m5, _ := bits.Div64(1<<shift-1, ^uint64(0), odd)
 	tail, _ := bits.Div64(rem, ^uint64(0), d)
 	limit := d - 1
-	if k == MaxPrec {
+	if k == maxPrec {
 		limit = 0
 	}
 	return power{value: d, tail: tail, hi: hi, lo: lo, m5: m5 + 1, limit: limit, shift: uint8(shift), total: uint8(shift + k)}
@@ -29,13 +29,6 @@ func (m *power) correction(d Decimal, _, q uint64) uint64 {
 	r := (d.lo>>1 | d.hi<<63) - q*(m.value>>1)
 	fix, _ := bits.Mul64(r, m.m5)
 	return fix >> ((m.total - 1) & 63)
-}
-
-func (d Decimal) add(e Decimal, fallback operation) Decimal {
-	if d.flags == e.flags {
-		return d.plus(e)
-	}
-	return fallback(d, e)
 }
 
 func (d Decimal) round(p, mode uint8, small narrowRound, large wideRound) Decimal {
@@ -174,18 +167,6 @@ func divRem64(a, v uint64) (uint64, uint64) {
 	return q, a - q*v
 }
 
-func (d Decimal) Sub(e Decimal) Decimal {
-	return d.subtract(e, Decimal.minusSmall, Decimal.addScaled)
-}
-
-func (d Decimal) subtract(e Decimal, same, fallback operation) Decimal {
-	if d.flags == e.flags {
-		return same(d, e)
-	}
-	e.flags ^= negative
-	return fallback(d, e)
-}
-
 func rem128(h, l, v uint64) uint64 {
 	_, r := digitEstimate(h%v, l, v, (1-0x1p-50)/float64(v), digitFinish)
 	return r
@@ -221,7 +202,7 @@ func divide64(h, m, l, v uint64) (uint64, uint64, uint64) {
 }
 
 func reduceProduct(h, mid, lo uint64, flags uint32) Decimal {
-	k := uint64(flags-MaxPrec) & 31
+	k := uint64(flags-maxPrec) & 31
 	p := &powers[k]
 	hi, q := bits.Mul64(h, p.lo)
 	upper, lower := bits.Mul64(mid, p.hi)

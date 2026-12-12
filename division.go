@@ -9,10 +9,10 @@ type divScale struct{ lo, hi, limit, _ uint64 }
 
 var divScales = func() [64]divScale {
 	var a [64]divScale
-	p := powers[MaxPrec]
-	for i := range MaxPrec + 1 {
+	p := powers[maxPrec]
+	for i := range maxPrec + 1 {
 		v := powers[i].value
-		a[(i+divOffset-MaxPrec)&63] = divScale{lo: v, limit: ^uint64(0)}
+		a[(i+divOffset-maxPrec)&63] = divScale{lo: v, limit: ^uint64(0)}
 		if i != 0 {
 			hi, lo := bits.Mul64(p.value, v)
 			limit, _ := bits.Div64(p.hi, p.lo, v)
@@ -22,7 +22,33 @@ var divScales = func() [64]divScale {
 	return a
 }()
 
-func (d Decimal) Div(e Decimal) Decimal { return d.divide(e, Decimal.divSmall, Decimal.divLarge) }
+func (d Decimal) Div(e Decimal) (Decimal, error) {
+	return d.checkDiv(e, Decimal.divOverflow, Decimal.quotient)
+}
+
+func (d Decimal) checkDiv(e Decimal, overflow func(Decimal, Decimal) bool, fn operation) (Decimal, error) {
+	if e.hi|e.lo == 0 {
+		return Decimal{}, ErrDivideByZero
+	}
+	if d.hi != 0 && overflow(d, e) {
+		return Decimal{}, ErrOverflow
+	}
+	return fn(d, e), nil
+}
+
+func (d Decimal) divOverflow(e Decimal) bool {
+	return d.checkScale(e, Decimal.scaled)
+}
+
+func (d Decimal) checkScale(e Decimal, scale scaleWords) bool {
+	if e.hi != 0 || d.Prec() >= e.Prec() {
+		return false
+	}
+	_, _, top := scale(d, e.Prec())
+	return top >= e.lo
+}
+
+func (d Decimal) quotient(e Decimal) Decimal { return d.divide(e, Decimal.divSmall, Decimal.divLarge) }
 
 func (d Decimal) divide(e Decimal, small, large operation) Decimal {
 	if d.hi|e.hi != 0 || runtime.GOARCH == "arm64" && e.lo>>32 != 0 || d.lo > divScales[(divOffset+e.flags-d.flags)&63].limit {
@@ -38,14 +64,18 @@ type divider func(uint64, uint64, uint64, uint32) Decimal
 func (d Decimal) scaledDiv(e Decimal, words divider) Decimal {
 	p := &divScales[(divOffset+e.flags-d.flags)&63]
 	h, l := bits.Mul64(d.lo, p.lo)
-	return words(h+d.lo*p.hi, l, e.lo, (d.flags^e.flags)&negative|MaxPrec)
+	return words(h+d.lo*p.hi, l, e.lo, (d.flags^e.flags)&negative|maxPrec)
 }
 
 func divWords(h, l, v uint64, flags uint32) Decimal {
 	return divSplit(h, l, v, flags, divHigh, divLow)
 }
 
-func (d Decimal) Mod(e Decimal) Decimal {
+func (d Decimal) Mod(e Decimal) (Decimal, error) {
+	return d.checkDiv(e, Decimal.divOverflow, Decimal.modulo)
+}
+
+func (d Decimal) modulo(e Decimal) Decimal {
 	return d.mod(e, Decimal.mod64, Decimal.modWide)
 }
 
@@ -149,7 +179,7 @@ func (d Decimal) divFit(e Decimal, fast, slow operation) Decimal {
 }
 
 func (d Decimal) divFast(e Decimal) Decimal {
-	return d.divWide(e, divisors[(MaxPrec+e.flags-d.flags)&31])
+	return d.divWide(e, divisors[(maxPrec+e.flags-d.flags)&31])
 }
 
 func (d Decimal) divWide(e Decimal, n uint64) Decimal {
@@ -164,5 +194,5 @@ func (d Decimal) divWide(e Decimal, n uint64) Decimal {
 	_, c = bits.Sub64(l, b, 0)
 	_, c = bits.Sub64(h, a+r*e.hi, c)
 	lo, c := bits.Add64(q<<32, r-c, 0)
-	return decimal(lo, q>>32+c, (d.flags^e.flags)&negative|MaxPrec)
+	return decimal(lo, q>>32+c, (d.flags^e.flags)&negative|maxPrec)
 }

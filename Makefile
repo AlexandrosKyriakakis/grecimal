@@ -33,7 +33,7 @@ decimal_linux_arm64.syso decimal_linux_amd64.syso vector_linux_amd64.syso: rust/
 	$(RM) $@.asm
 
 fuzz: $(OBJECTS)
-	set -e; for target in FuzzDecimal FuzzDivMod FuzzColumn; do \
+	set -e; for target in FuzzDecimal FuzzDivMod FuzzColumn FuzzExact FuzzParse; do \
 		go -C fuzz test -run='^$$' -fuzz="$$target" -fuzztime=30s; \
 	done
 

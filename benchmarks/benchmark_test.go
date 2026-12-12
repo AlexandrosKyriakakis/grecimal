@@ -38,27 +38,27 @@ func BenchmarkDecimal(b *testing.B) {
 		for i := range x {
 			a, c := fmt.Sprintf(tc.x, (i*37+513)%1000), fmt.Sprintf(tc.y, (i*31+41)%99)
 			texts[i] = a
-			x[i], y[i] = grecimal.NewFromString(a), grecimal.NewFromString(c)
+			x[i], y[i] = grecimal.RequireFromString(a), grecimal.RequireFromString(c)
 			zx[i], zy[i] = z.RequireFromString(a), z.RequireFromString(c)
 			ux[i], uy[i] = u.MustParse(a), u.MustParse(c)
 		}
-		b.Run(tc.name+"/Add/grecimal", func(b *testing.B) { each(b.N, func(i uint8) { gOut[i] = x[i].Add(y[i]) }) })
+		b.Run(tc.name+"/Add/grecimal", func(b *testing.B) { each(b.N, func(i uint8) { gOut[i], _ = x[i].Add(y[i]) }) })
 		b.Run(tc.name+"/Add/zerodecimal", func(b *testing.B) { each(b.N, func(i uint8) { zOut[i], _ = zx[i].Add(zy[i]) }) })
 		b.Run(tc.name+"/Add/udecimal", func(b *testing.B) { each(b.N, func(i uint8) { uOut[i] = ux[i].Add(uy[i]) }) })
 
-		b.Run(tc.name+"/Sub/grecimal", func(b *testing.B) { each(b.N, func(i uint8) { gOut[i] = x[i].Sub(y[i]) }) })
+		b.Run(tc.name+"/Sub/grecimal", func(b *testing.B) { each(b.N, func(i uint8) { gOut[i], _ = x[i].Sub(y[i]) }) })
 		b.Run(tc.name+"/Sub/zerodecimal", func(b *testing.B) { each(b.N, func(i uint8) { zOut[i], _ = zx[i].Sub(zy[i]) }) })
 		b.Run(tc.name+"/Sub/udecimal", func(b *testing.B) { each(b.N, func(i uint8) { uOut[i] = ux[i].Sub(uy[i]) }) })
 
-		b.Run(tc.name+"/Mul/grecimal", func(b *testing.B) { each(b.N, func(i uint8) { gOut[i] = x[i].Mul(y[i]) }) })
+		b.Run(tc.name+"/Mul/grecimal", func(b *testing.B) { each(b.N, func(i uint8) { gOut[i], _ = x[i].Mul(y[i]) }) })
 		b.Run(tc.name+"/Mul/zerodecimal", func(b *testing.B) { each(b.N, func(i uint8) { zOut[i], _ = zx[i].Mul(zy[i]) }) })
 		b.Run(tc.name+"/Mul/udecimal", func(b *testing.B) { each(b.N, func(i uint8) { uOut[i] = ux[i].Mul(uy[i]) }) })
 
-		b.Run(tc.name+"/Div/grecimal", func(b *testing.B) { each(b.N, func(i uint8) { gOut[i] = x[i].Div(y[i]) }) })
+		b.Run(tc.name+"/Div/grecimal", func(b *testing.B) { each(b.N, func(i uint8) { gOut[i], _ = x[i].Div(y[i]) }) })
 		b.Run(tc.name+"/Div/zerodecimal", func(b *testing.B) { each(b.N, func(i uint8) { zOut[i], _ = zx[i].Div(zy[i]) }) })
 		b.Run(tc.name+"/Div/udecimal", func(b *testing.B) { each(b.N, func(i uint8) { uOut[i], _ = ux[i].Div(uy[i]) }) })
 
-		b.Run(tc.name+"/Mod/grecimal", func(b *testing.B) { each(b.N, func(i uint8) { gOut[i] = x[i].Mod(y[i]) }) })
+		b.Run(tc.name+"/Mod/grecimal", func(b *testing.B) { each(b.N, func(i uint8) { gOut[i], _ = x[i].Mod(y[i]) }) })
 		b.Run(tc.name+"/Mod/zerodecimal", func(b *testing.B) { each(b.N, func(i uint8) { zOut[i], _ = zx[i].Mod(zy[i]) }) })
 		b.Run(tc.name+"/Mod/udecimal", func(b *testing.B) { each(b.N, func(i uint8) { uOut[i], _ = ux[i].Mod(uy[i]) }) })
 
@@ -74,7 +74,7 @@ func BenchmarkDecimal(b *testing.B) {
 		b.Run(tc.name+"/Truncate/zerodecimal", func(b *testing.B) { each(b.N, func(i uint8) { zOut[i] = zx[i].Truncate(2) }) })
 		b.Run(tc.name+"/Truncate/udecimal", func(b *testing.B) { each(b.N, func(i uint8) { uOut[i] = ux[i].Trunc(2) }) })
 
-		b.Run(tc.name+"/Parse/grecimal", func(b *testing.B) { each(b.N, func(i uint8) { gOut[i] = grecimal.NewFromString(texts[i]) }) })
+		b.Run(tc.name+"/Parse/grecimal", func(b *testing.B) { each(b.N, func(i uint8) { gOut[i], _ = grecimal.NewFromString(texts[i]) }) })
 		b.Run(tc.name+"/Parse/zerodecimal", func(b *testing.B) { each(b.N, func(i uint8) { zOut[i], _ = z.NewFromString(texts[i]) }) })
 		b.Run(tc.name+"/Parse/udecimal", func(b *testing.B) { each(b.N, func(i uint8) { uOut[i], _ = u.Parse(texts[i]) }) })
 
@@ -98,11 +98,11 @@ func BenchmarkSum(b *testing.B) {
 		us := make([]u.Decimal, n)
 		for i := range xs {
 			s := tc.values[i%len(tc.values)]
-			xs[i], zs[i], us[i] = grecimal.NewFromString(s), z.RequireFromString(s), u.MustParse(s)
+			xs[i], zs[i], us[i] = grecimal.RequireFromString(s), z.RequireFromString(s), u.MustParse(s)
 		}
 		b.Run(tc.name+"/grecimal", func(b *testing.B) {
 			for b.Loop() {
-				grecimal.Sum(xs)
+				grecimal.Sum(xs[0], xs[1:]...)
 			}
 		})
 		b.Run(tc.name+"/zerodecimal", func(b *testing.B) {
@@ -250,14 +250,14 @@ func BenchmarkAddChain(b *testing.B) {
 		var ux [256]u.Decimal
 		for i := range x {
 			v := int64(131 + (i*31)%257)
-			x[i] = grecimal.New(v, tc.prec)
+			x[i] = grecimal.MustNew(v, -int32(tc.prec))
 			zx[i] = z.MustNew(v, -int32(tc.prec))
 			ux[i] = u.MustFromInt64(v, tc.prec)
 		}
 		b.Run(tc.name+"/grecimal", func(b *testing.B) {
-			sum := grecimal.New(126531028, 8)
+			sum := grecimal.MustNew(126531028, -8)
 			for i := range b.N {
-				sum = sum.Add(x[uint8(i)])
+				sum, _ = sum.Add(x[uint8(i)])
 			}
 			runtime.KeepAlive(sum)
 		})
@@ -304,30 +304,30 @@ func BenchmarkVaried(b *testing.B) {
 			n = -n
 		}
 		p := uint8(2 + r.Uint32N(7))
-		return grecimal.New(n, p), z.MustNew(n, -int32(p)), u.MustFromInt64(n, p)
+		return grecimal.MustNew(n, -int32(p)), z.MustNew(n, -int32(p)), u.MustFromInt64(n, p)
 	}
 	for i := range x {
 		x[i], zx[i], ux[i] = operand(100_000_000_000)
 		y[i], zy[i], uy[i] = operand(1_000_000_000)
 		texts[i] = zx[i].StringFixed(x[i].Prec())
 	}
-	b.Run("Add/grecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedG[i] = x[i].Add(y[i]) }) })
+	b.Run("Add/grecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedG[i], _ = x[i].Add(y[i]) }) })
 	b.Run("Add/zerodecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedZ[i], _ = zx[i].Add(zy[i]) }) })
 	b.Run("Add/udecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedU[i] = ux[i].Add(uy[i]) }) })
 
-	b.Run("Sub/grecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedG[i] = x[i].Sub(y[i]) }) })
+	b.Run("Sub/grecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedG[i], _ = x[i].Sub(y[i]) }) })
 	b.Run("Sub/zerodecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedZ[i], _ = zx[i].Sub(zy[i]) }) })
 	b.Run("Sub/udecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedU[i] = ux[i].Sub(uy[i]) }) })
 
-	b.Run("Mul/grecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedG[i] = x[i].Mul(y[i]) }) })
+	b.Run("Mul/grecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedG[i], _ = x[i].Mul(y[i]) }) })
 	b.Run("Mul/zerodecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedZ[i], _ = zx[i].Mul(zy[i]) }) })
 	b.Run("Mul/udecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedU[i] = ux[i].Mul(uy[i]) }) })
 
-	b.Run("Div/grecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedG[i] = x[i].Div(y[i]) }) })
+	b.Run("Div/grecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedG[i], _ = x[i].Div(y[i]) }) })
 	b.Run("Div/zerodecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedZ[i], _ = zx[i].Div(zy[i]) }) })
 	b.Run("Div/udecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedU[i], _ = ux[i].Div(uy[i]) }) })
 
-	b.Run("Mod/grecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedG[i] = x[i].Mod(y[i]) }) })
+	b.Run("Mod/grecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedG[i], _ = x[i].Mod(y[i]) }) })
 	b.Run("Mod/zerodecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedZ[i], _ = zx[i].Mod(zy[i]) }) })
 	b.Run("Mod/udecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedU[i], _ = ux[i].Mod(uy[i]) }) })
 
@@ -343,7 +343,7 @@ func BenchmarkVaried(b *testing.B) {
 	b.Run("Truncate/zerodecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedZ[i] = zx[i].Truncate(2) }) })
 	b.Run("Truncate/udecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedU[i] = ux[i].Trunc(2) }) })
 
-	b.Run("Parse/grecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedG[i] = grecimal.NewFromString(texts[i]) }) })
+	b.Run("Parse/grecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedG[i], _ = grecimal.NewFromString(texts[i]) }) })
 	b.Run("Parse/zerodecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedZ[i], _ = z.NewFromString(texts[i]) }) })
 	b.Run("Parse/udecimal", func(b *testing.B) { eachVaried(b.N, func(i int) { variedU[i], _ = u.Parse(texts[i]) }) })
 

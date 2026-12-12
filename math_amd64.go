@@ -2,7 +2,7 @@ package grecimal
 
 import "math/bits"
 
-const divOffset = MaxPrec
+const divOffset = maxPrec
 
 func avx512() bool
 
@@ -44,13 +44,6 @@ func roundWide(d Decimal, p, mode uint8) Decimal {
 	return Decimal{lo, hi, d.flags - uint32(k)}
 }
 
-func (d Decimal) add(e Decimal, fallback operation) Decimal {
-	if d.flags != e.flags {
-		return fallback(d, e)
-	}
-	return d.plus(e)
-}
-
 func (d Decimal) round(p, mode uint8, small narrowRound, large wideRound) Decimal {
 	if p >= uint8(d.flags) {
 		return d
@@ -90,7 +83,7 @@ func (d Decimal) round128(p, mode uint8) Decimal {
 
 func (d Decimal) roundScaled(p, mode uint8, k uint32, fast narrowRound, slow wideRound) Decimal {
 	m := &powers[k]
-	if k < MaxPrec && d.hi < m.value-1 {
+	if k < maxPrec && d.hi < m.value-1 {
 		return fast(d, mode, uint8(k), m)
 	}
 	return slow(d, p, mode)
@@ -242,26 +235,6 @@ func remFast(a, v uint64) (q, r uint64) {
 	return
 }
 
-func (d Decimal) Sub(e Decimal) Decimal {
-	return d.subtract(e, Decimal.minusSmall, Decimal.subScaled)
-}
-
-func (d Decimal) subtract(e Decimal, same, fallback operation) Decimal {
-	if d.flags == e.flags {
-		return same(d, e)
-	}
-	return fallback(d, e)
-}
-
-func (d Decimal) subScaled(e Decimal) Decimal { return d.addMixed(e, Decimal.fastSub, Decimal.wideSub) }
-
-func (d Decimal) fastSub(e Decimal) Decimal { return d.applyAdd(e, Decimal.minusSmall, Decimal.plus) }
-
-func (d Decimal) wideSub(e Decimal) Decimal {
-	e.flags ^= negative
-	return alignAdd(d, e)
-}
-
 func rem128(h, l, v uint64) uint64 { return bits.Rem64(h, l, v) }
 
 type productPower struct {
@@ -272,7 +245,7 @@ type productPower struct {
 
 var productPowers = func() [32]productPower {
 	var table [32]productPower
-	for k := 1; k <= MaxPrec; k++ {
+	for k := 1; k <= maxPrec; k++ {
 		p := &powers[k]
 		n := p.value << p.left
 		hi, rem := bits.Div64(-n, 0, n)
@@ -288,7 +261,7 @@ var productPowers = func() [32]productPower {
 }()
 
 func reduceProduct(h, mid, lo uint64, flags uint32) Decimal {
-	k := uint64(flags-MaxPrec) & 31
+	k := uint64(flags-maxPrec) & 31
 
 	p := &productPowers[k]
 	xhi := h<<(p.left&63) | (mid>>1)>>(p.right&63)

@@ -81,3 +81,30 @@ func (d Decimal) appendTo(dst []byte, small func(uint64, uint32) string, wide ap
 	}
 	return append(dst, small(d.lo, d.flags)...)
 }
+
+func (d Decimal) AppendText(b []byte) ([]byte, error) { return d.Append(b), nil }
+
+func (d Decimal) AppendFixed(b []byte, places uint8) []byte {
+	start := len(b)
+	b = d.Round(places).Append(b)
+	if places == 0 {
+		return b
+	}
+	i := len(b)
+	for i > start && b[i-1] != '.' {
+		i--
+	}
+	if i == start {
+		b = append(b, '.')
+		i = len(b)
+	}
+	for len(b)-i < int(places) {
+		b = append(b, '0')
+	}
+	return b
+}
+
+func (d Decimal) StringFixed(places uint8) string {
+	var buf [296]byte
+	return string(d.AppendFixed(buf[:0], places))
+}
