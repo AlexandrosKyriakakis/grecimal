@@ -1,0 +1,9 @@
+/rust/target/
+/target/
+/grecimal
+*.test
+*.prof
+*.out
+*.o
+*.syso.asm
+.DS_Store
