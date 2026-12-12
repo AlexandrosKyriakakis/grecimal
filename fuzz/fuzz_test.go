@@ -1,8 +1,9 @@
-package grecimal
+package fuzz
 
 import (
 	"testing"
 
+	"github.com/AlexandrosKyriakakis/grecimal"
 	z "github.com/AlexandrosKyriakakis/zerodecimal"
 	u "github.com/quagmt/udecimal"
 )
@@ -32,9 +33,9 @@ func FuzzDecimal(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, an bool, ah, al uint64, ap uint8, bn bool, bh, bl uint64, bp uint8) {
-		operand := func(neg bool, hi, lo uint64, prec uint8) (Decimal, z.Decimal, u.Decimal) {
+		operand := func(neg bool, hi, lo uint64, prec uint8) (grecimal.Decimal, z.Decimal, u.Decimal) {
 			prec %= 20
-			g := NewFromHiLo(neg, hi, lo, prec)
+			g := grecimal.NewFromHiLo(neg, hi, lo, prec)
 			zero, _ := z.NewFromHiLo(neg, hi, lo, prec)
 			other, _ := u.NewFromHiLo(neg, hi, lo, prec)
 			check(t, "String", g, zero, other)
@@ -43,7 +44,7 @@ func FuzzDecimal(f *testing.F) {
 				t.Fatalf("Append: grecimal=%s zerodecimal=%s udecimal=%s", text, zero.String(), other.String())
 			}
 			s := zero.StringFixed(prec)
-			check(t, "NewFromString", NewFromString(s), z.RequireFromString(s), u.MustParse(s))
+			check(t, "NewFromString", grecimal.NewFromString(s), z.RequireFromString(s), u.MustParse(s))
 			return g, zero, other
 		}
 		a, za, ua := operand(an, ah, al, ap)
@@ -75,7 +76,7 @@ func FuzzDecimal(f *testing.F) {
 		check(t, "Truncate", a.Truncate(p), za.Truncate(p), ua.Trunc(p))
 		i := int64(bl)
 		if r, err := z.Sum(za, zb, z.NewFromInt(i)); err == nil {
-			check(t, "Sum", Sum([]Decimal{a, b, NewFromInt(i)}), r, ua.Add(ub).Add(u.MustFromInt64(i, 0)))
+			check(t, "Sum", grecimal.Sum([]grecimal.Decimal{a, b, grecimal.NewFromInt(i)}), r, ua.Add(ub).Add(u.MustFromInt64(i, 0)))
 		}
 	})
 }
@@ -91,12 +92,12 @@ func FuzzColumn(f *testing.F) {
 		}
 		p %= 20
 		q = (p/10)*10 + q%10
-		x := Column{make([]int64, n), p}
-		y := Column{make([]int64, n), q}
+		x := grecimal.Column{Coeffs: make([]int64, n), Prec: p}
+		y := grecimal.Column{Coeffs: make([]int64, n), Prec: q}
 		for i := range n {
 			x.Coeffs[i], y.Coeffs[i] = int64(int8(data[2*i]))*15481357, int64(int8(data[2*i+1]))*13317617
 		}
-		gs := make([]Decimal, n)
+		gs := make([]grecimal.Decimal, n)
 		zs := make([]z.Decimal, n)
 		var zd z.Decimal
 		var us, ud u.Decimal
@@ -106,17 +107,17 @@ func FuzzColumn(f *testing.F) {
 		for i, v := range x.Coeffs {
 			a, b := z.MustNew(v, -int32(x.Prec)), z.MustNew(y.Coeffs[i], -int32(y.Prec))
 			c, d := u.MustFromInt64(v, x.Prec), u.MustFromInt64(y.Coeffs[i], y.Prec)
-			gs[i] = New(v, x.Prec)
+			gs[i] = grecimal.New(v, x.Prec)
 			zs[i] = a
 			us = us.Add(c)
 			zd = zd.MustAdd(a.MustMul(b))
 			ud = ud.Add(c.Mul(d))
-			check(t, "Column.Add", New(sums.Coeffs[i], sums.Prec), a.MustAdd(b), c.Add(d))
-			check(t, "Column.Sub", New(diffs.Coeffs[i], diffs.Prec), a.MustSub(b), c.Sub(d))
-			check(t, "Column.Mul", New(products.Coeffs[i], products.Prec), a.MustMul(b), c.Mul(d))
+			check(t, "Column.Add", grecimal.New(sums.Coeffs[i], sums.Prec), a.MustAdd(b), c.Add(d))
+			check(t, "Column.Sub", grecimal.New(diffs.Coeffs[i], diffs.Prec), a.MustSub(b), c.Sub(d))
+			check(t, "Column.Mul", grecimal.New(products.Coeffs[i], products.Prec), a.MustMul(b), c.Mul(d))
 		}
 		total := z.MustSum(zs[0], zs[1:]...)
-		check(t, "Sum", Sum(gs), total, us)
+		check(t, "Sum", grecimal.Sum(gs), total, us)
 		check(t, "Column.Sum", x.Sum(), total, us)
 		check(t, "Column.Dot", x.Dot(y), zd, ud)
 
@@ -125,7 +126,7 @@ func FuzzColumn(f *testing.F) {
 		var mixed, wide u.Decimal
 		for i, v := range x.Coeffs {
 			prec := data[2*i+1] % 20
-			gs[i] = New(v, prec)
+			gs[i] = grecimal.New(v, prec)
 			zs[i] = z.MustNew(v, -int32(prec))
 			mixed = mixed.Add(u.MustFromInt64(v, prec))
 			a, b := v*4_500_001, y.Coeffs[i]*960_013
@@ -133,12 +134,12 @@ func FuzzColumn(f *testing.F) {
 			dot = dot.MustAdd(z.MustNew(a, -int32(x.Prec)).MustMul(z.MustNew(b, -int32(y.Prec))))
 			wide = wide.Add(u.MustFromInt64(a, x.Prec).Mul(u.MustFromInt64(b, y.Prec)))
 		}
-		check(t, "Sum", Sum(gs), z.MustSum(zs[0], zs[1:]...), mixed)
+		check(t, "Sum", grecimal.Sum(gs), z.MustSum(zs[0], zs[1:]...), mixed)
 		check(t, "Column.Dot", x.Dot(y), dot, wide)
 	})
 }
 
-func check(t *testing.T, op string, g Decimal, zero z.Decimal, other u.Decimal) {
+func check(t *testing.T, op string, g grecimal.Decimal, zero z.Decimal, other u.Decimal) {
 	got, want, ref := g.String(), zero.String(), other.String()
 	if got != want || got != ref {
 		t.Fatalf("%s: grecimal=%s zerodecimal=%s udecimal=%s", op, got, want, ref)
@@ -151,7 +152,7 @@ func FuzzDivMod(f *testing.F) {
 	f.Fuzz(func(t *testing.T, x, y uint32, p, q uint8) {
 		a, b := int64(x>>1), int64(y>>2)+1
 		p, q = p%10, q%10
-		da, db := New(a, p), New(b, q)
+		da, db := grecimal.New(a, p), grecimal.New(b, q)
 		za, zb := z.MustNew(a, -int32(p)), z.MustNew(b, -int32(q))
 		ua, ub := u.MustFromInt64(a, p), u.MustFromInt64(b, q)
 		check(t, "Div", da.Div(db), za.MustDiv(zb), ua.MustDiv(ub))

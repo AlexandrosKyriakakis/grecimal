@@ -77,14 +77,14 @@ The v1 column run reported all 33,960 executions in the first three seconds and 
 
 ## Reproduce
 
-The module requires Go 1.27.5. Only the benchmarks and fuzz tests import zerodecimal and udecimal. The published timings were measured with Go 1.27.4 and cgo disabled.
+The library requires Go 1.27.5 and has no external Go dependencies. The [benchmarks](benchmarks/) and [fuzz tests](fuzz/) have separate modules that use the local checkout. The published timings were measured with Go 1.27.4 and cgo disabled.
 
 The repository includes five Rust objects for macOS and Linux on ARM64 and AMD64. Rebuild them with `make -B all` using Rust 1.100.1, the four Rust targets and Clang. When changing the Rust toolchain, recheck stack usage and alignment in the frame-free assembly bridges.
 
 ```sh
-CGO_ENABLED=0 go test -run='^$' -bench=. -benchmem -count=5 -benchtime=100ms
+CGO_ENABLED=0 go -C benchmarks test -run='^$' -bench=. -benchmem -count=5 -benchtime=100ms
 for target in FuzzDecimal FuzzDivMod FuzzColumn; do
-  go test -run='^$' -fuzz="$target" -fuzztime=15s
+  go -C fuzz test -run='^$' -fuzz="$target" -fuzztime=15s
 done
 ```
 

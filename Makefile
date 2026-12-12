@@ -34,8 +34,8 @@ decimal_linux_arm64.syso decimal_linux_amd64.syso vector_linux_amd64.syso: rust/
 
 fuzz: $(OBJECTS)
 	set -e; for target in FuzzDecimal FuzzDivMod FuzzColumn; do \
-		go test -run="^$$target\$$" -fuzz="^$$target\$$" -fuzztime=30s; \
+		go -C fuzz test -run='^$$' -fuzz="$$target" -fuzztime=30s; \
 	done
 
 bench: $(OBJECTS)
-	go test -run='^$$' -bench=. -benchmem -benchtime=200ms -count=5
+	go -C benchmarks test -run='^$$' -bench=. -benchmem -benchtime=200ms -count=5
