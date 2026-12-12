@@ -3,7 +3,6 @@
 #ifdef GOOS_linux
 #ifdef GOAMD64_v4
 #define gre_sum gr4_sum
-#define gre_parse gr4_parse
 #define gre_sum64 gr4_sum64
 #define gre_dot64 gr4_dot64
 #define gre_zip64 gr4_zip64
@@ -34,13 +33,12 @@ TEXT ·sum(SB),NOSPLIT,$0-40
 	RUST(gre_sum)
 	RET
 
-TEXT ·parse(SB),NOSPLIT|NOFRAME,$0-56
-#ifdef gre_parse
-	LEAQ ret+32(FP), DI
-	LEAQ a+0(FP), SI
-	JMP gre_parse(SB)
-#else
-	JMP ·parseOther(SB)
+#ifdef GOOS_linux
+TEXT ·parse(SB),NOSPLIT|NOFRAME,$0-40
+	LEAQ ret+16(FP), DI
+	MOVQ ptr+0(FP), SI
+	MOVQ n+8(FP), DX
+	JMP gr4_parse(SB)
 #endif
 
 TEXT ·sum64(SB),$0-56

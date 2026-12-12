@@ -28,6 +28,9 @@ func FuzzExact(f *testing.F) {
 		}
 		a, za, ua := makeValue(ah, al, ap)
 		b, zb, ub := makeValue(bh, bl, bp)
+		left, zl, ul := makeValue(ah&0x7fffffff, al, ap&128|19)
+		right, zr, ur := makeValue(bh&0x7fffffff, bl, bp&128|19)
+		compare(t, "Mul", result(left.Mul(right)), result(zl.Mul(zr)), ul.Mul(ur))
 		p := places % 22
 		m, zm := grecimal.RoundingMode(mode%7), z.RoundingMode(mode%7)
 		compare(t, "MulExact", result(a.MulExact(b)), result(za.MulExact(zb)))

@@ -9,7 +9,7 @@ import (
 const zeros = 0x3030_3030_3030_3030
 const maxParseLen = 200
 
-func NewFromString(s string) (Decimal, error) { return parseDecimal(s, false) }
+func NewFromString(s string) (Decimal, error) { return decode(s, parseNarrow, parseDecimal) }
 
 func NewFromStringTrunc(s string) (Decimal, error) { return parseDecimal(s, true) }
 
@@ -24,7 +24,7 @@ func ParseBytesTrunc(b []byte) (Decimal, error) {
 func RequireFromString(s string) Decimal { return must(NewFromString(s)) }
 
 func digits8(w uint64) uint64 {
-	p := (w & 0x0f0f0f0f0f0f0f0f) * 2561
+	p := w * 2561
 	if runtime.GOARCH == "amd64" {
 		const mask = 0xff000000ff
 		return ((p>>8&mask)*(1_000_000<<32|100) + (p>>24&mask)*(10_000<<32|1)) >> 32
@@ -64,55 +64,116 @@ func parseDecimal(s string, trunc bool) (Decimal, error) {
 		return Decimal{}, ErrInvalidFormat
 	}
 	if n <= 8 {
-		var lo uint64
-		var p int
-		for i := range n {
-			if v := s[i] - '0'; v <= 9 {
-				lo = lo*10 + uint64(v)
-			} else if s[i] == '.' && p == 0 && i+1 < n {
-				p = n - 1 - i
-			} else {
-				return parseLiteral(s, sign, trunc)
-			}
-		}
-		for p > 0 && lo%10 == 0 {
-			lo /= 10
-			p--
-		}
-		return decimal(lo, 0, sign|uint32(p)), nil
+		return parseTiny(s, sign, trunc)
 	}
 	if n > 32 || s[n-1]-'1' > 8 {
 		return parseLiteral(s, sign, trunc)
 	}
 	if n > 16 {
-		v := parse(wideWords(s))
+		var v Decimal
+		if runtime.GOARCH == "arm64" && runtime.GOOS == "darwin" || runtime.GOOS == "linux" && useAVX512 {
+			v = parse(uintptr(unsafe.Pointer(unsafe.StringData(s))), n)
+			runtime.KeepAlive(s)
+		} else {
+			v = parseOther(wideWords(s))
+		}
 		if v.Prec() > MaxPrec {
 			return parseLiteral(s, sign, trunc)
 		}
 		v.flags |= sign
 		return v, nil
 	}
-	a, b := digitWord(s, 0)<<(uint(-8*n)&63), digitWord(s, n-8)
-	u, v := nonDigits(a), nonDigits(b)
-	factor := uint64(100_000_000)
-	if v != 0 {
-		if u|v&(v-1) != 0 || byte(b>>(bits.TrailingZeros64(v)&56)) != '.'^'0' {
-			return parseLiteral(s, sign, trunc)
-		}
-		b = squash(b, v)
-		factor = 10_000_000
-		sign |= uint32(bits.LeadingZeros64(v) >> 3)
-	} else if u != 0 {
-		if u&(u-1) != 0 || byte(a>>(bits.TrailingZeros64(u)&56)) != '.'^'0' {
-			return parseLiteral(s, sign, trunc)
-		}
-		a = squash(a, u)
-		sign |= 8 + uint32(bits.LeadingZeros64(u)>>3)
+	v := parseNarrow(s)
+	if v.flags == 255 {
+		return parseLiteral(s, sign, trunc)
 	}
-	return Decimal{lo: digits8(a)*factor + digits8(b), flags: sign}, nil
+	v.flags |= sign
+	return v, nil
 }
 
-func parse(a, b, c, d uint64) Decimal
+func parseTiny(s string, sign uint32, trunc bool) (Decimal, error) {
+	n := len(s)
+	var lo uint64
+	var p int
+	for i := range n {
+		if v := s[i] - '0'; v <= 9 {
+			lo = lo*10 + uint64(v)
+		} else if s[i] == '.' && p == 0 && i+1 < n {
+			p = n - 1 - i
+		} else {
+			return parseLiteral(s, sign, trunc)
+		}
+	}
+	for p > 0 && lo%10 == 0 {
+		lo /= 10
+		p--
+	}
+	return decimal(lo, 0, sign|uint32(p)), nil
+}
+
+func decode(s string, narrow func(string) Decimal, slow func(string, bool) (Decimal, error)) (d Decimal, err error) {
+	if uint(len(s)-9) <= 7 {
+		d = narrow(s)
+		if d.flags != 255 {
+			return
+		}
+	}
+	d, err = slow(s, false)
+	return
+}
+
+type digitPair struct {
+	a, b, m uint64
+	p       uint32
+}
+
+func parseNarrow(s string) Decimal { return parsePair(s, parseDots, parseJoin) }
+
+func parsePair(s string, dots func(string) digitPair, join func(digitPair) Decimal) Decimal {
+	if s[0] < '0' || s[len(s)-1] <= '0' {
+		return Decimal{flags: 255}
+	}
+	return join(dots(s))
+}
+
+func parseDots(s string) digitPair { return parseLoad(s, parseMask) }
+
+func parseLoad(s string, mask func(uint64, uint64, uint64) digitPair) digitPair {
+	a := digitWord(s, 0) << (uint(-8*len(s)) & 63)
+	return mask(a, digitWord(s, len(s)-8), nonDigits(a))
+}
+
+func parseMask(a, b, u uint64) digitPair { return parsePart(a, b, u, parseRight, parseLeft) }
+
+type split func(uint64, uint64, uint64) digitPair
+
+func parsePart(a, b, u uint64, right, left split) digitPair {
+	if v := nonDigits(b); v != 0 {
+		return right(a, b, v)
+	}
+	return left(a, b, u)
+}
+
+func parseRight(a, b, v uint64) digitPair {
+	if nonDigits(a)|v&(v-1) != 0 || byte(b>>(bits.TrailingZeros64(v)&56)) != '.'^'0' {
+		return digitPair{p: 255}
+	}
+	return digitPair{a, squash(b, v), 1e7, uint32(bits.LeadingZeros64(v) >> 3)}
+}
+
+func parseLeft(a, b, u uint64) digitPair {
+	if u == 0 {
+		return digitPair{a, b, 1e8, 0}
+	}
+	if u&(u-1) != 0 || byte(a>>(bits.TrailingZeros64(u)&56)) != '.'^'0' {
+		return digitPair{p: 255}
+	}
+	return digitPair{squash(a, u), b, 1e8, 8 + uint32(bits.LeadingZeros64(u)>>3)}
+}
+
+func parseJoin(x digitPair) Decimal { return Decimal{lo: digits8(x.a)*x.m + digits8(x.b), flags: x.p} }
+
+func parse(ptr uintptr, n int) Decimal
 
 func wideWords(s string) (a, b, c, d uint64) {
 	b = digitWord(s, 0) << (uint(-8*len(s)) & 63)
@@ -132,18 +193,19 @@ func parseOther(a, b, c, d uint64) Decimal {
 	x, y, scale := uint64(1e8), uint64(1e8), uint64(1e16)
 	var p uint32
 	if bad != 0 {
-		i := bits.LeadingZeros64(bad)
-		p = uint32(i/8 + (i&3)*8)
-		if byte([3]uint64{d, c, b}[i&3]>>(56-(i&56))) != '.'^'0' {
-			return Decimal{flags: 255}
-		}
+		pos := bits.LeadingZeros64(bad)
+		p = uint32(pos>>3 + (pos&3)*8)
+		word := d
 		switch {
 		case u != 0:
-			b, x = squash(b, u), 1e7
+			word, b, x = b, squash(b, u), 1e7
 		case v != 0:
-			c, scale = squash(c, v), 1e15
+			word, c, scale = c, squash(c, v), 1e15
 		default:
 			d, y, scale = squash(d, w), 1e7, 1e15
+		}
+		if byte(word>>(56-(pos&56))) != '.'^'0' {
+			return Decimal{flags: 255}
 		}
 	}
 	hi, lo := bits.Mul64(digits8(a)*x+digits8(b), scale)

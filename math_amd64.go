@@ -1,6 +1,9 @@
 package grecimal
 
-import "math/bits"
+import (
+	"math"
+	"math/bits"
+)
 
 const divOffset = maxPrec
 
@@ -110,7 +113,7 @@ func correctRound(d Decimal, mode, k uint8, m *power, q uint64) Decimal {
 }
 
 func divSplit(h, l, v uint64, flags uint32, high, low divider) Decimal {
-	if h>>32 != 0 || v-1 >= 1<<31-1 || h >= v<<21 {
+	if h>>32 != 0 || v>>31 != 0 {
 		return high(h, l, v, flags)
 	}
 	return low(h, l, v, flags)
@@ -131,20 +134,8 @@ func reciprocal(n uint64) uint64 {
 }
 
 func divLow(h, l, v uint64, flags uint32) Decimal {
-	return divSeed(h, l, v, flags, divRefine)
-}
-
-type refinement func(uint64, uint64, uint64, uint32, uint64, uint64, int) Decimal
-
-func divSeed(h, l, v uint64, flags uint32, refine refinement) Decimal {
-	lz := bits.LeadingZeros32(uint32(v))
-	n := v << lz
-	return refine(h, l, v, flags, reciprocal(n), n, lz)
-}
-
-func divRefine(h, l, v uint64, flags uint32, x, n uint64, lz int) Decimal {
-	inv, _ := bits.Mul64(x<<32, 1<<63-n*x)
-	return divStep(h, l, v, flags, inv<<3, lz, divTail)
+	r := math.Float64bits(0x1.fffffffffffffp-1 / float64(int32(v)))
+	return divStep(h, l, v, flags, r<<11|1<<63, 1022-int(r>>52), divTail)
 }
 
 type divCorrection func(uint64, uint64, uint64, uint64, uint32) Decimal
@@ -152,14 +143,14 @@ type divisionStep func(uint64, uint64, uint64, uint32, uint64, int, divCorrectio
 
 func divStep(h, l, v uint64, flags uint32, inv uint64, s int, tail divisionStep) Decimal {
 	q, _ := bits.Mul64(h<<32|l>>32, inv)
-	q >>= (31 - s) & 63
+	q >>= s & 63
 	return tail(q, l, v, flags, inv, s, divFinish)
 }
 
 func divTail(q, l, v uint64, flags uint32, inv uint64, s int, finish divCorrection) Decimal {
 	r := l - (q<<32)*v
 	low, _ := bits.Mul64(r, inv)
-	low >>= (31 - s) & 63
+	low >>= s & 63
 	return finish(q, low, r, v, flags)
 }
 
@@ -193,7 +184,7 @@ func (d Decimal) modCheck(e Decimal, fast, slow operation) Decimal {
 	return slow(d, e)
 }
 
-func (d Decimal) modEstimate(e Decimal) Decimal { return d.modWords(e, divRem64, Decimal.modFinish) }
+func (d Decimal) modEstimate(e Decimal) Decimal { return d.modWords(e, divRemWide, Decimal.modFinish) }
 
 func (d Decimal) modWords(e Decimal, divide divRem, finish modStep) Decimal {
 	q, r := divide(d.hi, e.hi)
@@ -212,7 +203,9 @@ func (d Decimal) modCorrect(e Decimal, q, r uint64, fast func(Decimal, Decimal, 
 	return slow(d, e)
 }
 
-func divRem64(a, v uint64) (uint64, uint64) {
+func divRem64(a, v uint64) (uint64, uint64) { return a / v, a % v }
+
+func divRemWide(a, v uint64) (uint64, uint64) {
 	return remSplit(a, v, remFast)
 }
 

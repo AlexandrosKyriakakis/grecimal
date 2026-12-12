@@ -143,8 +143,21 @@ func (d Decimal) Add(e Decimal) (Decimal, error) {
 }
 
 func (d Decimal) Sub(e Decimal) (Decimal, error) {
-	e.flags ^= negative
-	return d.add(e, Decimal.plus, Decimal.align)
+	return d.subtract(e, Decimal.minusSmall, Decimal.subScaled)
+}
+
+func (d Decimal) subtract(e Decimal, same operation, scaled checked) (r Decimal, err error) {
+	if d.flags == e.flags {
+		r = same(d, e)
+	} else {
+		e.flags ^= negative
+		r, err = scaled(d, e)
+	}
+	return
+}
+
+func (d Decimal) subScaled(e Decimal) (Decimal, error) {
+	return d.add(e, Decimal.plus, Decimal.addScaled)
 }
 
 func (d Decimal) add(e Decimal, same, align checked) (r Decimal, err error) {
@@ -166,7 +179,7 @@ func (d Decimal) plus(e Decimal) (Decimal, error) {
 }
 
 func (d Decimal) align(e Decimal) (Decimal, error) {
-	return d.alignScale(e, Decimal.minusSmall, Decimal.mixed)
+	return d.alignScale(e, Decimal.minusSmall, Decimal.addScaled)
 }
 
 func (d Decimal) alignScale(e Decimal, minus operation, mixed checked) (r Decimal, err error) {
@@ -178,6 +191,42 @@ func (d Decimal) alignScale(e Decimal, minus operation, mixed checked) (r Decima
 	return
 }
 
+func (d Decimal) addScaled(e Decimal) (Decimal, error) {
+	return d.addMixed(e, Decimal.fastAdd, Decimal.mixed)
+}
+
+func (d Decimal) addMixed(e Decimal, fast, slow checked) (r Decimal, err error) {
+	if e.hi|uint64((d.flags-e.flags)&32) == 0 {
+		r, err = fast(d, e)
+	} else {
+		r, err = slow(d, e)
+	}
+	return
+}
+
+func (d Decimal) fastAdd(e Decimal) (Decimal, error) {
+	return d.scaleAndAdd(e, Decimal.chooseSign)
+}
+
+func (d Decimal) scaleAndAdd(e Decimal, next checked) (Decimal, error) {
+	delta := d.flags - e.flags
+	e.hi, e.lo = bits.Mul64(e.lo, divisors[delta&31])
+	return next(d, e)
+}
+
+func (d Decimal) chooseSign(e Decimal) (Decimal, error) {
+	return d.alignSign(e, Decimal.minusSmall, Decimal.plus)
+}
+
+func (d Decimal) alignSign(e Decimal, minus operation, plus checked) (r Decimal, err error) {
+	if (d.flags-e.flags)&negative == 0 {
+		r, err = plus(d, e)
+	} else {
+		r = minus(d, e)
+	}
+	return
+}
+
 func (d Decimal) mixed(e Decimal) (Decimal, error) {
 	if d.Prec() < e.Prec() {
 		d, e = e, d
@@ -185,10 +234,7 @@ func (d Decimal) mixed(e Decimal) (Decimal, error) {
 	var top uint64
 	e.lo, e.hi, top = e.scaled(d.Prec())
 	if top == 0 {
-		if (d.flags^e.flags)&negative != 0 {
-			return d.minusSmall(e), nil
-		}
-		return d.plus(e)
+		return d.chooseSign(e)
 	}
 	if top != 1 || (d.flags^e.flags)&negative == 0 {
 		return Decimal{}, ErrOverflow
@@ -233,6 +279,19 @@ func (d Decimal) mulSmall(e Decimal) Decimal {
 }
 
 func (d Decimal) mulWide(e Decimal) (Decimal, error) {
+	return d.mulLimit(e, Decimal.mulMax, Decimal.mulOther)
+}
+
+func (d Decimal) mulLimit(e Decimal, fast operation, slow checked) (v Decimal, err error) {
+	if uint8(d.flags+e.flags) == 2*maxPrec && (d.hi|e.hi)>>31 == 0 {
+		v = fast(d, e)
+	} else {
+		v, err = slow(d, e)
+	}
+	return
+}
+
+func (d Decimal) mulOther(e Decimal) (Decimal, error) {
 	flags := d.flags + e.flags
 	if d.hi|e.hi == 0 {
 		hi, lo := bits.Mul64(d.lo, e.lo)
@@ -249,6 +308,55 @@ func (d Decimal) mulWide(e Decimal) (Decimal, error) {
 		return reduceSmall(Decimal{v[0], v[1], flags}), nil
 	}
 	return reduceProduct(v[2], v[1], v[0], flags), nil
+}
+
+func (d Decimal) mulMax(e Decimal) Decimal { return d.fullProduct(e, combineProduct) }
+
+type productSum func(mid, lo, x, a, y, b, top uint64, flags uint32) Decimal
+
+func (d Decimal) fullProduct(e Decimal, sum productSum) Decimal {
+	mid, lo := bits.Mul64(d.lo, e.lo)
+	x, a := bits.Mul64(d.lo, e.hi)
+	y, b := bits.Mul64(d.hi, e.lo)
+	return sum(mid, lo, x, a, y, b, d.hi*e.hi, d.flags+e.flags)
+}
+
+func combineProduct(mid, lo, x, a, y, b, top uint64, flags uint32) Decimal {
+	return combineWords(mid, lo, x, a, y, b, top, flags, finishMax)
+}
+
+type reducer func(uint64, uint64, uint64, uint32) Decimal
+
+func combineWords(mid, lo, x, a, y, b, top uint64, flags uint32, reduce reducer) Decimal {
+	mid, c := bits.Add64(mid, a, 0)
+	h, _ := bits.Add64(x, y, c)
+	mid, c = bits.Add64(mid, b, 0)
+	h, _ = bits.Add64(h, top, c)
+	return reduce(h, mid, lo, flags)
+}
+
+func finishMax(h, mid, lo uint64, flags uint32) Decimal { return reduceMax(h, mid, lo, flags) }
+
+func reduceMax(h, mid, lo uint64, flags uint32) Decimal {
+	const scale = 10_000_000_000_000_000_000
+	const odd = scale >> maxPrec
+	const inv = (1 << 192) / scale
+	const a = inv >> 64 & (1<<64 - 1)
+	const b = inv & (1<<64 - 1)
+	hi, q := bits.Mul64(h, a)
+	u, _ := bits.Mul64(h, b)
+	v, _ := bits.Mul64(mid, a)
+	q, c := bits.Add64(q, u, 0)
+	hi, _ = bits.Add64(hi, 0, c)
+	low, c := bits.Add64(mid, v, 0)
+	h, _ = bits.Add64(h, 0, c)
+	q, c = bits.Add64(q, low, 0)
+	hi, _ = bits.Add64(hi, h, c)
+	r := (lo>>maxPrec | mid<<(64-maxPrec)) - q*odd
+	fix, _ := bits.Mul64(r, (1<<108)/odd+1)
+	q, c = bits.Add64(q, fix>>44, 0)
+	hi, _ = bits.Add64(hi, 0, c)
+	return decimal(q, hi, flags-maxPrec)
 }
 
 func (d Decimal) quotientParts(m *power) (uint64, uint64, uint64) {

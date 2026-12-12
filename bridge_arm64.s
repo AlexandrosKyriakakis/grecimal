@@ -9,13 +9,12 @@ TEXT ·sum(SB),NOSPLIT,$0-40
 	RUST(gre_sum)
 	RET
 
-TEXT ·parse(SB),NOSPLIT|NOFRAME,$0-56
 #ifdef GOOS_darwin
-	MOVD $a+0(FP), R0
-	MOVD $ret+32(FP), R8
+TEXT ·parse(SB),NOSPLIT|NOFRAME,$0-40
+	MOVD ptr+0(FP), R0
+	MOVD n+8(FP), R1
+	MOVD $ret+16(FP), R8
 	B gre_parse(SB)
-#else
-	B ·parseOther(SB)
 #endif
 
 TEXT ·sum64(SB),$0-56

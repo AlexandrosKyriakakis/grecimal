@@ -23,7 +23,14 @@ var divScales = func() [64]divScale {
 }()
 
 func (d Decimal) Div(e Decimal) (Decimal, error) {
+	if runtime.GOARCH == "amd64" {
+		return d.checked(e, Decimal.quotient, Decimal.divChecked)
+	}
 	return d.checkDiv(e, Decimal.divOverflow, Decimal.quotient)
+}
+
+func (d Decimal) divChecked(e Decimal) (Decimal, error) {
+	return d.checkDiv(e, Decimal.divOverflow, Decimal.divLarge)
 }
 
 func (d Decimal) checkDiv(e Decimal, overflow func(Decimal, Decimal) bool, fn operation) (Decimal, error) {
@@ -51,7 +58,7 @@ func (d Decimal) checkScale(e Decimal, scale scaleWords) bool {
 func (d Decimal) quotient(e Decimal) Decimal { return d.divide(e, Decimal.divSmall, Decimal.divLarge) }
 
 func (d Decimal) divide(e Decimal, small, large operation) Decimal {
-	if d.hi|e.hi != 0 || runtime.GOARCH == "arm64" && e.lo>>32 != 0 || d.lo > divScales[(divOffset+e.flags-d.flags)&63].limit {
+	if runtime.GOARCH == "arm64" && (d.hi|e.hi != 0 || e.lo>>32 != 0) || d.lo > divScales[(divOffset+e.flags-d.flags)&63].limit {
 		return large(d, e)
 	}
 	return small(d, e)
@@ -72,7 +79,21 @@ func divWords(h, l, v uint64, flags uint32) Decimal {
 }
 
 func (d Decimal) Mod(e Decimal) (Decimal, error) {
+	if runtime.GOARCH == "amd64" {
+		return d.checked(e, Decimal.mod64, Decimal.modFallback)
+	}
 	return d.checkDiv(e, Decimal.divOverflow, Decimal.modulo)
+}
+
+func (d Decimal) checked(e Decimal, small operation, large checked) (Decimal, error) {
+	if d.hi|e.hi == 0 && e.lo != 0 {
+		return small(d, e), nil
+	}
+	return large(d, e)
+}
+
+func (d Decimal) modFallback(e Decimal) (Decimal, error) {
+	return d.checkDiv(e, Decimal.divOverflow, Decimal.modWide)
 }
 
 func (d Decimal) modulo(e Decimal) Decimal {
