@@ -2,21 +2,7 @@
 
 #define RUST(fn) SUB $16, RSP; CALL fn(SB); ADD $16, RSP
 
-#define PAIR \
-	MOVD $a+0(FP), R0; \
-	MOVD $b+24(FP), R1
-
-TEXT ·div(SB),NOSPLIT|NOFRAME,$0-72
-	PAIR
-	MOVD $ret+48(FP), R8
-	B gre_div(SB)
-
-TEXT ·mod(SB),NOSPLIT|NOFRAME,$0-72
-	PAIR
-	MOVD $ret+48(FP), R8
-	B gre_mod(SB)
-
-TEXT ·Sum(SB),$0-48
+TEXT ·sum(SB),$0-48
 	MOVD xs_base+0(FP), R0
 	MOVD xs_len+8(FP), R1
 	MOVD $ret+24(FP), R8
@@ -24,10 +10,14 @@ TEXT ·Sum(SB),$0-48
 	RET
 
 TEXT ·parse(SB),NOSPLIT|NOFRAME,$0-40
+#ifdef GOOS_darwin
 	MOVD s_base+0(FP), R0
 	MOVD s_len+8(FP), R1
 	MOVD $ret+16(FP), R8
 	B gre_parse(SB)
+#else
+	B ·parseOther(SB)
+#endif
 
 TEXT ·sum64(SB),$0-56
 	MOVD x_base+0(FP), R0

@@ -404,7 +404,3 @@ func (d Decimal) roundApprox(mode, k uint8, m *power, fix correction) Decimal {
 	q, _ := bits.Mul64(x, m.norm)
 	return fix(d, mode, k, m, q+x)
 }
-
-func div(a, b Decimal) Decimal
-func mod(a, b Decimal) Decimal
-func Sum(xs []Decimal) Decimal

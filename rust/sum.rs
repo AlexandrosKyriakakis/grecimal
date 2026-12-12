@@ -1,8 +1,8 @@
-use super::{scale, Decimal};
+use super::Decimal;
 
 #[no_mangle]
 pub unsafe extern "C" fn gre_sum(ptr: *const Decimal, len: usize) -> Decimal {
-    let mut p = if len > 0 { (*ptr).prec() } else { 0 };
+    let p = (*ptr).prec();
     let mut prefix = 0i128;
     let mut i = 0;
     #[cfg(target_feature = "avx512f")]
@@ -57,6 +57,7 @@ pub unsafe extern "C" fn gre_sum(ptr: *const Decimal, len: usize) -> Decimal {
         prefix += chunk;
         i += 8;
     }
+    #[cfg(target_feature = "avx512f")]
     if i == 0 && len >= 32 && len <= i32::MAX as usize {
         let mut bins = [0i64; 32];
         let mut mismatch = 0u64;
@@ -69,42 +70,25 @@ pub unsafe extern "C" fn gre_sum(ptr: *const Decimal, len: usize) -> Decimal {
             seen |= 1u32 << x.prec();
         }
         if mismatch == 0 {
-            p = (31 - seen.leading_zeros()) as u8;
+            let p = (31 - seen.leading_zeros()) as u8;
             for &n in bins.iter().take(p as usize + 1) {
                 prefix = prefix * 10 + n as i128;
             }
             return Decimal::new(prefix.unsigned_abs(), prefix < 0, p);
         }
     }
-    let mut total = prefix as u128;
-    let mut top = (prefix >> 127) as i64;
-    for i in i..len {
+    while i < len {
         let x = *ptr.add(i);
-        let (lo, hi) = if x.hi == 0 && x.prec() <= p {
-            (x.lo as u128 * scale(p - x.prec()) as u64 as u128, 0)
-        } else if x.prec() <= p {
-            x.aligned(p)
-        } else {
-            let factor = scale(x.prec() - p) as u64;
-            let (n, carry) = total.carrying_mul(factor as u128, 0);
-            total = n;
-            top = top * factor as i64 + carry as i64;
-            p = x.prec();
-            (x.coef(), 0)
-        };
-        if x.neg() {
-            let (n, borrow) = total.overflowing_sub(lo);
-            total = n;
-            top -= hi as i64 + borrow as i64;
-        } else {
-            let (n, carry) = total.overflowing_add(lo);
-            total = n;
-            top += hi as i64 + carry as i64;
+        if x.hi != 0 || x.prec() != p {
+            return Decimal {
+                lo: 0,
+                hi: 0,
+                flags: 255,
+            };
         }
+        let v = x.lo as i128;
+        prefix += if x.neg() { -v } else { v };
+        i += 1;
     }
-    Decimal::new(
-        if top < 0 { total.wrapping_neg() } else { total },
-        top < 0,
-        p,
-    )
+    Decimal::new(prefix.unsigned_abs(), prefix < 0, p)
 }

@@ -1,99 +1,19 @@
-use super::{scale, Decimal};
-
-fn digits(word: u64) -> u64 {
-    let d = word & 0x0f0f_0f0f_0f0f_0f0f;
-    let pairs = d * 10 + (d >> 8);
-    let even = pairs & 0xff_0000_00ff;
-    let odd = (pairs >> 16) & 0xff_0000_00ff;
-    (even.wrapping_mul(1_000_000 << 32 | 100) + odd.wrapping_mul(10_000 << 32 | 1)) >> 32
-}
-
-unsafe fn chunk(ptr: *const u8, end: &mut usize, skip: usize, point: &mut usize) -> (u64, u64) {
-    const ZEROS: u64 = 0x3030_3030_3030_3030;
-    let first = ptr.add(*end).cast::<u64>().read_unaligned();
-    let mut word = ((first ^ ZEROS) << (skip * 8)) ^ ZEROS;
-    *end += 8 - skip;
-    let dot = (!word & 0x1010_1010_1010_1010) >> 4;
-    if dot != 0 {
-        *point = *end + (dot.trailing_zeros() / 8) as usize - 7;
-        let mask = dot.wrapping_neg() << 8;
-        word = (word & mask) | (word << 8 & !mask);
-    }
-    (
-        digits(word),
-        if dot == 0 { 100_000_000 } else { 10_000_000 },
-    )
-}
+use super::Decimal;
 
 #[no_mangle]
 pub unsafe extern "C" fn gre_parse(ptr: *const u8, len: usize) -> Decimal {
-    let first = if len == 0 { 0 } else { *ptr };
-    #[cfg(all(target_arch = "aarch64", target_feature = "dotprod"))]
-    if (17..=32).contains(&len) && *ptr.add(len - 1) != b'0' {
-        return wide(ptr, len, first == b'-');
-    }
-    #[cfg(all(target_arch = "aarch64", target_feature = "dotprod"))]
-    if (8..=16).contains(&len) {
-        return narrow(ptr, len, first == b'-');
-    }
-    let i = matches!(first, b'+' | b'-') as usize;
-    #[cfg(target_feature = "avx512f")]
-    {
-        let n = len - i;
-        if (17..=32).contains(&n) && *ptr.add(len - 1) != b'0' {
-            return wide(ptr.add(i), n, first == b'-');
-        }
-        if (8..=16).contains(&n) {
-            return narrow(ptr.add(i), n, first == b'-');
-        }
-    }
-    scalar(ptr, len, first, i)
-}
-
-#[cfg_attr(target_feature = "avx512f", cold)]
-#[cfg_attr(not(target_feature = "avx512f"), inline(always))]
-unsafe fn scalar(ptr: *const u8, len: usize, first: u8, mut i: usize) -> Decimal {
-    let mut end = len;
-    while end > i && *ptr.add(end - 1) == b'0' {
-        end -= 1;
-    }
-    let mut point = len;
-    let mut n = 0u64;
-    if end - i < 8 {
-        while i < end {
-            let c = *ptr.add(i);
-            i += 1;
-            if c == b'.' {
-                point = i;
-            } else {
-                n = n * 10 + (c - b'0') as u64;
-            }
-        }
+    let sign = *ptr == b'-';
+    #[cfg(target_arch = "x86_64")]
+    let (ptr, len) = {
+        let start = matches!(*ptr, b'-' | b'+') as usize;
+        (ptr.add(start), len - start)
+    };
+    if len <= 16 {
+        narrow(ptr, len, sign)
     } else {
-        let skip = (end - i).wrapping_neg() & 7;
-        n = chunk(ptr, &mut i, skip, &mut point).0;
-        if i < end {
-            let (tail, factor) = chunk(ptr, &mut i, 0, &mut point);
-            n = n * factor + tail;
-        }
+        wide(ptr, len, sign)
     }
-    let mut n = n as u128;
-    while i < end {
-        let (tail, factor) = chunk(ptr, &mut i, 0, &mut point);
-        n = n * factor as u128 + tail as u128;
-    }
-    if point > end {
-        n *= scale((point - end) as u8);
-        point = end;
-    }
-    Decimal::new(n, first == b'-', (end - point) as u8)
 }
-
-#[cfg(target_feature = "avx512f")]
-const SHUF: [u8; 32] = [
-    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 0, 1, 2, 3, 4,
-    5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-];
 
 #[cfg(target_feature = "avx512f")]
 unsafe fn narrow(ptr: *const u8, len: usize, neg: bool) -> Decimal {
@@ -232,3 +152,8 @@ unsafe fn narrow(ptr: *const u8, len: usize, neg: bool) -> Decimal {
     let n = vget_lane_u32::<0>(pair) as u64 * 100_000_000 + vget_lane_u32::<1>(pair) as u64;
     Decimal::new(n as u128, neg, prec)
 }
+#[cfg(target_feature = "avx512f")]
+const SHUF: [u8; 32] = [
+    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 0, 1, 2, 3, 4,
+    5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+];

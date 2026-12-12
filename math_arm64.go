@@ -6,6 +6,7 @@ import (
 )
 
 const divOffset = 0
+const useAVX512 = false
 
 type power struct {
 	norm, limit, value, m5, hi, lo uint64
@@ -132,38 +133,6 @@ func correctRound(d Decimal, mode, k uint8, m *power, q uint64) Decimal {
 	return Decimal{q, 0, d.flags - uint32(k)}
 }
 
-func (d Decimal) divLarge(e Decimal) Decimal {
-	return d.divFit(e, Decimal.divFast, Decimal.divRust)
-}
-
-func (d Decimal) divRust(e Decimal) Decimal { return div(d, e) }
-
-func (d Decimal) divFit(e Decimal, fast, slow operation) Decimal {
-	if e.hi-2 < (1<<30)-2 && d.hi>>16 < e.hi && (d.flags-e.flags)&32 == 0 {
-		return fast(d, e)
-	}
-	return slow(d, e)
-}
-
-func (d Decimal) divFast(e Decimal) Decimal {
-	return d.divWide(e, divisors[(MaxPrec+e.flags-d.flags)&31])
-}
-
-func (d Decimal) divWide(e Decimal, n uint64) Decimal {
-	inv := (1 - 0x1p-50) / (float64(e.hi) + float64(e.lo)*0x1p-64)
-	q := uint64((float64(d.hi) + float64(d.lo)*0x1p-64) * (float64(n) * 0x1p-32) * inv)
-	h, l := bits.Mul64(d.lo, n)
-	a, b := bits.Mul64(q, e.lo<<32)
-	l, c := bits.Sub64(l, b, 0)
-	h, _ = bits.Sub64(h+d.hi*n, a+q*(e.hi<<32|e.lo>>32), c)
-	r := uint64(float64(h)*inv + 0.75)
-	a, b = bits.Mul64(r, e.lo)
-	_, c = bits.Sub64(l, b, 0)
-	_, c = bits.Sub64(h, a+r*e.hi, c)
-	lo, c := bits.Add64(q<<32, r-c, 0)
-	return decimal(lo, q>>32+c, (d.flags^e.flags)&negative|MaxPrec)
-}
-
 func divSplit(h, l, v uint64, flags uint32, high, low divider) Decimal {
 	if h-1 >= 1<<32-1 {
 		return high(h, l, v, flags)
@@ -218,16 +187,37 @@ func (d Decimal) subtract(e Decimal, same, fallback operation) Decimal {
 }
 
 func rem128(h, l, v uint64) uint64 {
-	h %= v
-	inv := (1 - 0x1p-50) / float64(v)
+	_, r := digitEstimate(h%v, l, v, (1-0x1p-50)/float64(v), digitFinish)
+	return r
+}
+
+type digitAdjust func(uint64, uint64, uint64, uint64, float64) (uint64, uint64)
+
+func digitEstimate(h, l, v uint64, inv float64, finish digitAdjust) (uint64, uint64) {
 	q := uint64((float64(h)*0x1p64 + float64(l)) * inv)
 	a, b := bits.Mul64(q, v)
-	lo, c := bits.Sub64(l, b, 0)
-	hi := h - a - c
-	q = uint64((float64(hi)*0x1p64+float64(lo))*inv + 0.5)
-	a, b = bits.Mul64(q, v)
-	lo, c = bits.Sub64(lo, b, 0)
-	return lo + v&(hi-a-c)
+	l, c := bits.Sub64(l, b, 0)
+	return finish(h-a-c, l, v, q, inv)
+}
+
+func digitFinish(h, l, v, q uint64, inv float64) (uint64, uint64) {
+	t := uint64((float64(h)*0x1p64+float64(l))*inv + 0.5)
+	a, b := bits.Mul64(t, v)
+	l, c := bits.Sub64(l, b, 0)
+	sign := h - a - c
+	return q + t + sign, l + v&sign
+}
+
+func divide64(h, m, l, v uint64) (uint64, uint64, uint64) {
+	inv := (1 - 0x1p-50) / float64(v)
+	var q uint64
+	if h == 0 {
+		q, m = m/v, m%v
+	} else {
+		q, m = digitEstimate(h, m, v, inv, digitFinish)
+	}
+	x, r := digitEstimate(m, l, v, inv, digitFinish)
+	return q, x, r
 }
 
 func reduceProduct(h, mid, lo uint64, flags uint32) Decimal {

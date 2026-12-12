@@ -2,18 +2,14 @@
 
 #ifdef GOOS_linux
 #ifdef GOAMD64_v4
-#define gre_div gr4_div
-#define gre_mod gr4_mod
 #define gre_sum gr4_sum
 #define gre_parse gr4_parse
 #define gre_sum64 gr4_sum64
 #define gre_dot64 gr4_dot64
 #define gre_zip64 gr4_zip64
-#define gre_format16 gr4_format16
 #define gre_format32 gr4_format32
 #define gre_format48 gr4_format48
-#define SCALAR NOSPLIT|NOFRAME
-#define RETURN(fn) JMP fn(SB)
+#define VECTOR 1
 #define FORMAT_FLAGS NOSPLIT|NOFRAME
 #define KERNEL(fn) CALL fn(SB)
 #endif
@@ -21,35 +17,32 @@
 
 #define RUST(fn) MOVQ SP, R12; ANDQ $-16, SP; CALL fn(SB); MOVQ R12, SP
 
-#ifndef SCALAR
-#define SCALAR 0
-#define RETURN(fn) RUST(fn); RET
+#ifndef VECTOR
+#define VECTOR 0
 #define FORMAT_FLAGS NOSPLIT
 #define KERNEL(fn) RUST(fn)
 #endif
 
-#define BINARY(name, symbol) \
-TEXT name(SB),SCALAR,$0-72; \
-	LEAQ ret+48(FP), DI; \
-	LEAQ a+0(FP), SI; \
-	LEAQ b+24(FP), DX; \
-	RETURN(symbol)
+TEXT ·avx512(SB),NOSPLIT,$0-1
+	MOVB $VECTOR, ret+0(FP)
+	RET
 
-BINARY(·div, gre_div)
-BINARY(·mod, gre_mod)
-
-TEXT ·Sum(SB),$0-48
+TEXT ·sum(SB),$0-48
 	LEAQ ret+24(FP), DI
 	MOVQ xs_base+0(FP), SI
 	MOVQ xs_len+8(FP), DX
 	RUST(gre_sum)
 	RET
 
-TEXT ·parse(SB),SCALAR,$0-40
+TEXT ·parse(SB),NOSPLIT|NOFRAME,$0-40
+#ifdef gre_parse
 	LEAQ ret+16(FP), DI
 	MOVQ s_base+0(FP), SI
 	MOVQ s_len+8(FP), DX
-	RETURN(gre_parse)
+	JMP gre_parse(SB)
+#else
+	JMP ·parseOther(SB)
+#endif
 
 TEXT ·sum64(SB),$0-56
 	LEAQ ret+32(FP), DI
@@ -86,6 +79,5 @@ TEXT name(SB),FORMAT_FLAGS,$0-40; \
 	MOVQ AX, ret+32(FP); \
 	RET
 
-FORMAT(·format16, gre_format16)
 FORMAT(·format32, gre_format32)
 FORMAT(·format48, gre_format48)

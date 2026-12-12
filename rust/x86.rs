@@ -40,14 +40,6 @@ mod sse {
     }
 
     #[inline(always)]
-    pub unsafe fn short(dst: *mut u8, n: u64, point: u32) -> (u32, u32) {
-        let a = digits(n);
-        let nz = nonzero(a);
-        _mm_storeu_si128(dst.cast(), shift(a, _mm_setzero_si128(), point, 0));
-        ((nz | 1 << 16).trailing_zeros(), 32 - nz.leading_zeros())
-    }
-
-    #[inline(always)]
     pub unsafe fn long(dst: *mut u8, n: u128, point: u32) -> (u32, u32, u8) {
         let (a, b) = split16(n);
         let first = b'0' + (a / 1_000_000_000_000_000) as u8;
@@ -60,7 +52,7 @@ mod sse {
 }
 
 #[cfg(not(target_feature = "avx512f"))]
-pub use self::sse::{long, short};
+use self::sse::long;
 
 #[cfg(target_feature = "avx512f")]
 mod avx {
@@ -99,19 +91,10 @@ mod avx {
             _mm256_extract_epi8::<0>(digits) as u8,
         )
     }
-
-    #[inline(always)]
-    pub unsafe fn short(dst: *mut u8, n: u64, point: u32) -> (u32, u32) {
-        let a = digits(n);
-        let nz = _mm_cmpneq_epi8_mask(a, _mm_set1_epi8(b'0' as i8)) as u32;
-        let shifted = _mm_mask_alignr_epi8::<1>(a, (1 << point) - 1, a, a);
-        _mm_storeu_si128(dst.cast(), shifted);
-        (nz.trailing_zeros(), 32 - nz.leading_zeros())
-    }
 }
 
 #[cfg(target_feature = "avx512f")]
-pub use self::avx::{long, short};
+use self::avx::long;
 
 unsafe fn finish(dst: *mut u8, d: &Decimal, point: u32, pad: u32, last: u32) -> u64 {
     let first = pad.min(point) - 1;
@@ -120,13 +103,6 @@ unsafe fn finish(dst: *mut u8, d: &Decimal, point: u32, pad: u32, last: u32) -> 
     *dst.add((first - 1) as usize) = b'-';
     let start = first - (d.flags >> 31);
     (start | ((end - start) << 8)) as u64
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn gre_format16(dst: *mut u8, d: &Decimal) -> u64 {
-    let point = 15 - d.prec() as u32;
-    let (pad, last) = short(dst, d.lo, point);
-    finish(dst, d, point, pad, last)
 }
 
 #[no_mangle]
@@ -142,7 +118,9 @@ pub unsafe extern "C" fn gre_format48(dst: *mut u8, d: &Decimal) -> u64 {
     let point = 47 - d.prec().min(super::MAX_PREC) as u32;
     let (pad, last, first) = long(dst.add(16), n, point - 16);
     let start = if top != 0 {
-        short(dst, top as u64, 15).0
+        let a = digits(top as u64);
+        _mm_storeu_si128(dst.cast(), _mm_srli_si128::<1>(a));
+        (_mm_movemask_epi8(_mm_cmpgt_epi8(a, _mm_set1_epi8(b'0' as i8))) as u32).trailing_zeros()
     } else {
         pad + 16
     };

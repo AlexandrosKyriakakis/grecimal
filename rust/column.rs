@@ -1,4 +1,4 @@
-use super::{scale, scale::shrink, Decimal, MAX_PREC};
+use super::{scale::shrink, Decimal, MAX_PREC};
 
 #[no_mangle]
 pub unsafe extern "C" fn gre_sum64(x: *const i64, n: usize, p: u8) -> Decimal {
@@ -64,13 +64,6 @@ pub unsafe extern "C" fn gre_dot64(x: *const i64, y: *const i64, n: usize, p: u8
     Decimal::new(total.unsigned_abs(), total < 0, p.min(MAX_PREC))
 }
 
-#[repr(u8)]
-pub enum Op {
-    Add,
-    Sub,
-    Mul,
-}
-
 #[no_mangle]
 pub unsafe extern "C" fn gre_zip64(
     dst: *mut i64,
@@ -78,31 +71,31 @@ pub unsafe extern "C" fn gre_zip64(
     y: *const i64,
     n: usize,
     shift: i8,
-    op: Op,
+    op: u8,
 ) {
-    match op {
-        Op::Mul if shift != 0 => {
-            for i in 0..n {
-                *dst.add(i) = product(*x.add(i), *y.add(i), shift as u8) as i64;
-            }
+    #[cfg(target_feature = "avx512f")]
+    if op == 2 {
+        for i in 0..n {
+            *dst.add(i) = *x.add(i) * *y.add(i);
         }
-        Op::Add | Op::Sub if shift != 0 => {
-            let a = scale((-shift).max(0) as u8) as i64;
-            let b = scale(shift.max(0) as u8) as i64;
-            let b = if matches!(op, Op::Sub) { -b } else { b };
-            for i in 0..n {
-                *dst.add(i) = *x.add(i) * a + *y.add(i) * b;
-            }
+        return;
+    } else if shift != 0 {
+        let a = super::scale::scale((-shift).max(0) as u8) as i64;
+        let b = super::scale::scale(shift.max(0) as u8) as i64;
+        let b = if op == 1 { -b } else { b };
+        for i in 0..n {
+            *dst.add(i) = *x.add(i) * a + *y.add(i) * b;
         }
-        _ => {
-            for i in 0..n {
-                let (a, b) = (*x.add(i), *y.add(i));
-                *dst.add(i) = match op {
-                    Op::Add => a + b,
-                    Op::Sub => a - b,
-                    Op::Mul => a * b,
-                };
-            }
+        return;
+    }
+    let _ = shift;
+    if op == 0 {
+        for i in 0..n {
+            *dst.add(i) = *x.add(i) + *y.add(i);
+        }
+    } else {
+        for i in 0..n {
+            *dst.add(i) = *x.add(i) - *y.add(i);
         }
     }
 }

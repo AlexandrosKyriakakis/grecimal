@@ -1,15 +1,16 @@
-const POWERS: [u128; 64] = {
-    let mut powers = [1; 64];
+const POWERS: [u128; 32] = {
+    let mut powers = [1; 32];
     let mut i = 1;
-    while i <= 38 {
+    while i <= 19 {
         powers[i] = powers[i - 1] * 10;
         i += 1;
     }
     powers
 };
 
+#[cfg(target_feature = "avx512f")]
 pub fn scale(p: u8) -> u128 {
-    POWERS[p as usize & 63]
+    POWERS[p as usize & 31]
 }
 
 const RECIP: [(u128, u32); 32] = {

@@ -4,6 +4,10 @@ import "math/bits"
 
 const divOffset = MaxPrec
 
+func avx512() bool
+
+var useAVX512 = avx512()
+
 type power struct {
 	value, hi, lo, odd, m5, half uint64
 	shift, left, right           uint8
@@ -111,8 +115,6 @@ func correctRound(d Decimal, mode, k uint8, m *power, q uint64) Decimal {
 	}
 	return Decimal{q, 0, d.flags - uint32(k)}
 }
-
-func (d Decimal) divLarge(e Decimal) Decimal { return div(d, e) }
 
 func divSplit(h, l, v uint64, flags uint32, high, low divider) Decimal {
 	if h>>32 != 0 || v-1 >= 1<<31-1 || h >= v<<21 {
@@ -306,4 +308,10 @@ func reduceProduct(h, mid, lo uint64, flags uint32) Decimal {
 	q, c = bits.Add64(q, fix>>(p.shift&63), 0)
 	hi, _ = bits.Add64(hi, 0, c)
 	return Decimal{q, hi, flags - uint32(k)}
+}
+
+func divide64(h, m, l, v uint64) (uint64, uint64, uint64) {
+	q, r := bits.Div64(h, m, v)
+	x, r := bits.Div64(r, l, v)
+	return q, x, r
 }

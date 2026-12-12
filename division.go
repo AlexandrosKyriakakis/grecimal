@@ -131,3 +131,38 @@ func alignMod(d, e Decimal) Decimal {
 	}
 	return mod(d, e)
 }
+
+func (d Decimal) divLarge(e Decimal) Decimal {
+	if runtime.GOARCH == "amd64" {
+		return div(d, e)
+	}
+	return d.divFit(e, Decimal.divFast, Decimal.divFallback)
+}
+
+func (d Decimal) divFallback(e Decimal) Decimal { return div(d, e) }
+
+func (d Decimal) divFit(e Decimal, fast, slow operation) Decimal {
+	if e.hi-2 < (1<<30)-2 && d.hi>>16 < e.hi && (d.flags-e.flags)&32 == 0 {
+		return fast(d, e)
+	}
+	return slow(d, e)
+}
+
+func (d Decimal) divFast(e Decimal) Decimal {
+	return d.divWide(e, divisors[(MaxPrec+e.flags-d.flags)&31])
+}
+
+func (d Decimal) divWide(e Decimal, n uint64) Decimal {
+	inv := (1 - 0x1p-50) / (float64(e.hi) + float64(e.lo)*0x1p-64)
+	q := uint64((float64(d.hi) + float64(d.lo)*0x1p-64) * (float64(n) * 0x1p-32) * inv)
+	h, l := bits.Mul64(d.lo, n)
+	a, b := bits.Mul64(q, e.lo<<32)
+	l, c := bits.Sub64(l, b, 0)
+	h, _ = bits.Sub64(h+d.hi*n, a+q*(e.hi<<32|e.lo>>32), c)
+	r := uint64(float64(h)*inv + 0.75)
+	a, b = bits.Mul64(r, e.lo)
+	_, c = bits.Sub64(l, b, 0)
+	_, c = bits.Sub64(h, a+r*e.hi, c)
+	lo, c := bits.Add64(q<<32, r-c, 0)
+	return decimal(lo, q>>32+c, (d.flags^e.flags)&negative|MaxPrec)
+}
