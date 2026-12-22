@@ -14,9 +14,11 @@ func total(price string, quantity int64) (grecimal.Decimal, error) {
 }
 ```
 
-`New(1250, -2)` represents 12.50. Arithmetic returns errors for overflow and division by zero. Use `MulExact` and `DivExact` to reject precision loss or `MulRound` and `DivRound` to choose a scale and rounding mode. The `Must` and `Require` helpers panic on errors.
+`New(1250, -2)` represents 12.50. Arithmetic returns errors for overflow and division by zero. `Mul`, `Div` and `Avg` keep at most 19 fractional digits and drop the rest without an error, as in zerodecimal. Use `MulExact`, `DivExact` and `AvgExact` to reject that loss or `MulRound`, `DivRound` and `AvgRound` to choose a scale and rounding mode. Compare values with `Equal` or `Cmp`. `==` also compares the stored scale, so 0.5 + 0.5 differs from 1.
 
-Two extensions remain available. `Decimal.Append` writes to a caller-provided byte slice. `Column` uses packed `int64` coefficients at a shared scale. Keep precisions within 0–19 and results within range. Supply equally sized inputs and enough destination space. A destination can match an input exactly or be disjoint.
+The `Must` and `Require` helpers panic with the error of the function they wrap. No other function panics. Only functions that return new text or bytes allocate: `String`, `StringFixed`, `Value` and the `Marshal` methods. `Append`, `AppendText`, `AppendFixed` and `AppendBinary` write to a caller-provided slice instead.
+
+Two extensions remain available. `Decimal.Append` writes to a caller-provided byte slice. `Column` uses packed `int64` coefficients at a shared scale. Its methods return `ErrOverflow` when a result does not fit, `ErrLengthMismatch` when the columns differ in length or the destination is too short, and `ErrPrecOutOfRange` for a precision above 19. `Mul` adds the precisions up to 19 and drops further digits, so two columns with 8 decimals can hold products up to 922.3372036854775807. A destination can match an input exactly or be disjoint. Its values are undefined after an error.
 
 ## Benchmarks
 
@@ -37,7 +39,7 @@ Geometric means of median ns/op. The scalar suite measures ten operations on 256
 
 grecimal had the lowest median time in all 30 scalar cases on each of the three builds.
 
-All measured grecimal operations used zero allocations except `String`, which used one. Methods returning new byte slices or boxed SQL values can also allocate.
+All measured grecimal operations used zero allocations except `String`, which used one.
 
 ### Checked API performance
 
@@ -54,7 +56,7 @@ Across those 26 cases, the geometric mean speedup was 1.17× on M5 Max and 1.25�
 
 ### Packed columns
 
-Median ns per 4,096 values. Each bold row shows the geometric mean across five operations. grecimal uses packed coefficients and preallocated destinations. Both reference libraries use slices of decimals.
+Median ns per 4,096 values. Each bold row shows the geometric mean across five operations. grecimal uses packed coefficients and preallocated destinations. Both reference libraries use slices of decimals. These results predate the overflow checks of `Column`.
 
 | Workload | grecimal | zerodecimal | udecimal | vs zerodecimal | vs udecimal |
 |:--|--:|--:|--:|--:|--:|
@@ -95,16 +97,17 @@ The timed runs recorded 15,901,405 executions with zero failures. The `FuzzColum
 
 The root module has no third-party Go dependencies. Scalar arithmetic runs in Go with fixed-width integers. Some division paths use a floating-point estimate followed by integer correction. Decimal calculations use no `big.Int`. In Go 1.27.5, `database/sql/driver` has a transitive dependency on `math/big`.
 
-Go links precompiled Rust kernels for selected parsing, formatting, summation and column operations. The five `.syso` files cover macOS and Linux on AMD64 and ARM64. Linux AMD64 defaults to `GOAMD64=v1`. Build with `GOAMD64=v4` only for CPUs that support it.
+Go links precompiled Rust kernels for selected parsing, formatting, summation and column operations. The five `.syso` files cover macOS and Linux on AMD64 and ARM64. On Linux AMD64, a program picks its AVX-512 kernels at startup on Ice Lake, Zen 4 and newer CPUs. `GODEBUG=cpu.avx512f=off` turns them off. A `GOAMD64=v4` build always uses them, so build it only for CPUs that support it.
 
 The [benchmarks](benchmarks/) and [fuzz tests](fuzz/) have separate modules.
 
 ```sh
 export CGO_ENABLED=0 GOEXPERIMENT='' GOWORK=off
+go test . && go -C fuzz test .
 go -C benchmarks test -trimpath -run='^$' -bench=. -benchmem -count=5 -benchtime=100ms
 for target in FuzzDecimal FuzzDivMod FuzzExact FuzzParse FuzzColumn; do
-  go -C fuzz test -run='^$' -fuzz="^$target$" -fuzztime=30s -parallel=3
+  go -C fuzz test -run='^$' -fuzz="^$target$" -fuzztime=30s -fuzzminimizetime=100x -parallel=3
 done
 ```
 
-For C4D, use `-fuzztime=15s -parallel=2`. To regenerate the objects, run `make -B all` with Rust 1.100.1, the four Rust targets and Clang. Check stack usage and alignment in the assembly bridges after changing the Rust compiler.
+Without the `-fuzzminimizetime` limit, Go shrinks each new `FuzzColumn` input for up to a minute, and the counters stop. For C4D, use `-fuzztime=15s -parallel=2`. To regenerate the objects, run `make -B all` with Rust 1.100.1, the four Rust targets and Clang. Check stack usage and alignment in the assembly bridges after changing the Rust compiler.

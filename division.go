@@ -141,6 +141,8 @@ func (d Decimal) remainder(e Decimal, rem divRem) Decimal {
 
 func (d Decimal) modSlow(e Decimal) Decimal { return alignMod(d, e) }
 
+// modReduce subtracts q*e for q = d.hi/e.hi. If q <= e.hi, then q*e.lo < e.hi*2^64 <= e, so q is at
+// most one above the true quotient and one addition of e is enough.
 func (d Decimal) modReduce(e Decimal, q uint64) Decimal {
 	hi, lo := bits.Mul64(q, e.lo)
 	lo, b := bits.Sub64(d.lo, lo, 0)
@@ -192,6 +194,9 @@ func (d Decimal) divLarge(e Decimal) Decimal {
 
 func (d Decimal) divFallback(e Decimal) Decimal { return div(d, e) }
 
+// divFit selects divWide when its quotient fits in two estimates: d.hi>>16 < e.hi keeps it below
+// 2^80, e.hi < 2^30 keeps the partial remainder below 2^128, and e.hi >= 2 lets divWide ignore the
+// low word of that remainder.
 func (d Decimal) divFit(e Decimal, fast, slow operation) Decimal {
 	if e.hi-2 < (1<<30)-2 && d.hi>>16 < e.hi && (d.flags-e.flags)&32 == 0 {
 		return fast(d, e)
@@ -203,6 +208,10 @@ func (d Decimal) divFast(e Decimal) Decimal {
 	return d.divWide(e, divisors[(maxPrec+e.flags-d.flags)&31])
 }
 
+// divWide computes d*n/e under the conditions of divFit, in digits of 48 and 32 bits.
+// The first estimate has an error of 5.9u and the reciprocal is 8u low: it is at most 0.24 too small.
+// The second one ignores the low word of the remainder, which costs less than 1/e.hi <= 1/2,
+// so adding 0.75 puts it between 0.24 and 0.76 above the true value.
 func (d Decimal) divWide(e Decimal, n uint64) Decimal {
 	inv := (1 - 0x1p-50) / (float64(e.hi) + float64(e.lo)*0x1p-64)
 	q := uint64((float64(d.hi) + float64(d.lo)*0x1p-64) * (float64(n) * 0x1p-32) * inv)

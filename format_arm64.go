@@ -47,6 +47,9 @@ func (d Decimal) split16() (uint64, uint64) {
 }
 
 func (d Decimal) wideString() string {
+	if d.isDigit() {
+		return d.digitText()
+	}
 	var full *[48]byte
 	var buf *[32]byte
 	var high uint64

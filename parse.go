@@ -14,10 +14,16 @@ func NewFromString(s string) (Decimal, error) { return decode(s, parseNarrow, pa
 func NewFromStringTrunc(s string) (Decimal, error) { return parseDecimal(s, true) }
 
 func ParseBytes(b []byte) (Decimal, error) {
+	if len(b) <= maxParseLen { // longer text is not read
+		raceRead(b)
+	}
 	return NewFromString(unsafe.String(unsafe.SliceData(b), len(b)))
 }
 
 func ParseBytesTrunc(b []byte) (Decimal, error) {
+	if len(b) <= maxParseLen { // longer text is not read
+		raceRead(b)
+	}
 	return NewFromStringTrunc(unsafe.String(unsafe.SliceData(b), len(b)))
 }
 
@@ -63,11 +69,24 @@ func parseDecimal(s string, trunc bool) (Decimal, error) {
 	if n == 0 || s[0]-'0' > 9 {
 		return Decimal{}, ErrInvalidFormat
 	}
-	if n <= 8 {
+	if n < 4 {
 		return parseTiny(s, sign, trunc)
 	}
-	if n > 32 || s[n-1]-'1' > 8 {
+	last := s[n-1] - '0'
+	if n > 32 || last > 9 {
 		return parseLiteral(s, sign, trunc)
+	}
+	if n <= 8 {
+		v := parseShort(s)
+		if v.flags == 255 {
+			return parseLiteral(s, sign, trunc)
+		}
+		if last == 0 {
+			v = v.dropZeros(digitTail(s))
+			return decimal(v.lo, 0, sign|v.flags), nil
+		}
+		v.flags |= sign
+		return v, nil
 	}
 	if n > 16 {
 		var v Decimal
@@ -80,15 +99,70 @@ func parseDecimal(s string, trunc bool) (Decimal, error) {
 		if v.Prec() > MaxPrec {
 			return parseLiteral(s, sign, trunc)
 		}
+		if last == 0 {
+			v = v.dropWideZeros(s)
+			return decimal(v.lo, v.hi, sign|v.flags), nil
+		}
 		v.flags |= sign
 		return v, nil
 	}
-	v := parseNarrow(s)
-	if v.flags == 255 {
+	v := parseJoin(parseDots(s))
+	if uint8(v.flags) == 255 {
 		return parseLiteral(s, sign, trunc)
+	}
+	if last == 0 {
+		v = v.dropZeros(digitWord(s, n-8))
+		return decimal(v.lo, v.hi, sign|v.flags), nil
 	}
 	v.flags |= sign
 	return v, nil
+}
+
+// parseShort reads 4 to 8 bytes with two overlapping loads.
+func parseShort(s string) Decimal {
+	x := digitTail(s)
+	v := nonDigits(x)
+	if v == 0 {
+		return Decimal{lo: digits8(x)}
+	}
+	if v&(v-1) != 0 || byte(x>>(bits.TrailingZeros64(v)&56)) != '.'^'0' {
+		return Decimal{flags: 255}
+	}
+	return Decimal{lo: digits8(squash(x, v)), flags: uint32(bits.LeadingZeros64(v) >> 3)}
+}
+
+// digitTail returns the digits of a string of 4 to 8 bytes in the high bytes of a word.
+func digitTail(s string) uint64 {
+	p := unsafe.Pointer(unsafe.StringData(s))
+	lo := uint64(*(*uint32)(p))
+	hi := uint64(*(*uint32)(unsafe.Add(p, len(s)-4)))
+	return (hi<<32 | lo<<(uint(64-8*len(s))&63)) ^ zeros<<(uint(64-8*len(s))&63)
+}
+
+// dropZeros removes the fractional zeros that end the text whose last digits are in tail.
+func (d Decimal) dropZeros(tail uint64) Decimal {
+	k := min(uint32(bits.LeadingZeros64(tail)>>3), uint32(uint8(d.flags)))
+	d.lo /= divisors[k&31]
+	d.flags -= k
+	for uint8(d.flags) != 0 && k == 8 && d.lo%10 == 0 {
+		d.lo /= 10
+		d.flags--
+	}
+	return d
+}
+
+// dropWideZeros does the same for a text of 17 to 32 bytes.
+func (d Decimal) dropWideZeros(s string) Decimal {
+	k := bits.LeadingZeros64(digitWord(s, len(s)-8)) >> 3
+	if k == 8 {
+		k += bits.LeadingZeros64(digitWord(s, len(s)-16)) >> 3
+	}
+	// The digits after the kept places are zeros, so truncation is exact.
+	d = d.Truncate(uint8(max(int(d.Prec())-k, 0)))
+	if k == 16 {
+		d = d.Trim()
+	}
+	return d
 }
 
 func parseTiny(s string, sign uint32, trunc bool) (Decimal, error) {

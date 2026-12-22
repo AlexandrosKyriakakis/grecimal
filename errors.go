@@ -30,4 +30,5 @@ var (
 	ErrScanNil                   = errors.New("zerodecimal: cannot scan nil into Decimal")
 	ErrScanType                  = errors.New("zerodecimal: unsupported Scan source type")
 	ErrScanFloat                 = errors.New("zerodecimal: floating-point Scan source rejected by strict SQL policy")
+	ErrLengthMismatch            = errors.New("grecimal: columns differ in length or destination is too short")
 )

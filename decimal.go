@@ -36,6 +36,10 @@ func New(value int64, exp int32) (Decimal, error) {
 		if exp > 38 {
 			return Decimal{}, ErrOverflow
 		}
+		if exp <= maxPrec {
+			hi, lo := bits.Mul64(d.lo, divisors[exp&31])
+			return Decimal{lo, hi, d.flags}, nil
+		}
 		return product(d, tenPower(uint8(exp))).result(d.flags)
 	}
 	for exp < -maxPrec && d.lo%10 == 0 {
@@ -301,13 +305,13 @@ func (d Decimal) mulOther(e Decimal) (Decimal, error) {
 	if uint8(flags) <= DefaultPrec {
 		return v.result(flags)
 	}
-	if v[3] != 0 || v[2] >= divisors[(flags-maxPrec)&31] {
+	if v.w3 != 0 || v.w2 >= divisors[(flags-maxPrec)&31] {
 		return Decimal{}, ErrOverflow
 	}
-	if v[2] == 0 {
-		return reduceSmall(Decimal{v[0], v[1], flags}), nil
+	if v.w2 == 0 {
+		return reduceSmall(Decimal{v.w0, v.w1, flags}), nil
 	}
-	return reduceProduct(v[2], v[1], v[0], flags), nil
+	return reduceProduct(v.w2, v.w1, v.w0, flags), nil
 }
 
 func (d Decimal) mulMax(e Decimal) Decimal { return d.fullProduct(e, combineProduct) }
@@ -376,10 +380,10 @@ func reduceSmall(d Decimal) Decimal {
 	return decimal(lo, hi, d.flags-uint32(k))
 }
 
-func (d Decimal) GreaterThan(e Decimal) bool        { return d.Cmp(e) > 0 }
-func (d Decimal) GreaterThanOrEqual(e Decimal) bool { return d.Cmp(e) >= 0 }
-func (d Decimal) LessThan(e Decimal) bool           { return d.Cmp(e) < 0 }
-func (d Decimal) LessThanOrEqual(e Decimal) bool    { return d.Cmp(e) <= 0 }
+func (d Decimal) GreaterThan(e Decimal) bool        { return d.compare(e, Decimal.compareScaled) > 0 }
+func (d Decimal) GreaterThanOrEqual(e Decimal) bool { return d.compare(e, Decimal.compareScaled) >= 0 }
+func (d Decimal) LessThan(e Decimal) bool           { return d.compare(e, Decimal.compareScaled) < 0 }
+func (d Decimal) LessThanOrEqual(e Decimal) bool    { return d.compare(e, Decimal.compareScaled) <= 0 }
 
 type comparison func(Decimal, Decimal) int
 

@@ -7,10 +7,6 @@ import (
 
 const divOffset = maxPrec
 
-func avx512() bool
-
-var useAVX512 = avx512()
-
 type power struct {
 	value, hi, lo, odd, m5, half uint64
 	shift, left, right           uint8
@@ -128,11 +124,17 @@ var rcp10 = func() [1024]uint16 {
 	return r
 }()
 
+// reciprocal returns at most 2^62/n, and less than 2^-21.9 below it in relative terms, for a
+// normalized 32-bit n: a table lookup and one Newton step. Verified for every n.
 func reciprocal(n uint64) uint64 {
 	x := uint64(rcp10[n>>21&1023])
 	return x * (2<<46 - n*x) >> 30
 }
 
+// divLow divides h:l by v, for h < 2^32 and v < 2^31, through a 53-bit reciprocal in integers. The
+// numerator is the float64 before 1, so the rounded reciprocal is below 1/v for every v.
+// What the first digit misses goes to the second one, which is at most one too small, and
+// divFinish corrects it.
 func divLow(h, l, v uint64, flags uint32) Decimal {
 	r := math.Float64bits(0x1.fffffffffffffp-1 / float64(int32(v)))
 	return divStep(h, l, v, flags, r<<11|1<<63, 1022-int(r>>52), divTail)
@@ -209,6 +211,8 @@ func divRemWide(a, v uint64) (uint64, uint64) {
 	return remSplit(a, v, remFast)
 }
 
+// remSplit uses the reciprocal while the quotient is below 2^20. Its relative error of 2^-21.9 then
+// costs less than one unit, which remFast corrects.
 func remSplit(a, v uint64, fast divRem) (uint64, uint64) {
 	if v-2 < 1<<31-2 && a>>20 < v {
 		return fast(a, v)

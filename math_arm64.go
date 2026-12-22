@@ -174,6 +174,9 @@ func rem128(h, l, v uint64) uint64 {
 
 type digitAdjust func(uint64, uint64, uint64, uint64, float64) (uint64, uint64)
 
+// digitEstimate divides h:l by v, for h < v, with inv = (1-2^-50)/v. The estimate has an error of 5u
+// and the reciprocal is 8u low, so it is at most 13u*2^64+1 < 2^15 too small, and digitFinish finds
+// the rest with an error far below its added one half.
 func digitEstimate(h, l, v uint64, inv float64, finish digitAdjust) (uint64, uint64) {
 	q := uint64((float64(h)*0x1p64 + float64(l)) * inv)
 	a, b := bits.Mul64(q, v)

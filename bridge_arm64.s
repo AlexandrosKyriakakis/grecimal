@@ -2,10 +2,10 @@
 
 #define RUST(fn) SUB $16, RSP; CALL fn(SB); ADD $16, RSP
 
-TEXT ·sum(SB),NOSPLIT,$0-40
-	MOVD ptr+0(FP), R0
-	MOVD n+8(FP), R1
-	MOVD $ret+16(FP), R8
+TEXT ·sum(SB),$0-48
+	MOVD x_base+0(FP), R0
+	MOVD x_len+8(FP), R1
+	MOVD $ret+24(FP), R8
 	RUST(gre_sum)
 	RET
 
@@ -32,16 +32,6 @@ TEXT ·dot64(SB),$0-80
 	MOVBU p+48(FP), R3
 	MOVD $ret+56(FP), R8
 	RUST(gre_dot64)
-	RET
-
-TEXT ·zip64(SB),$0-74
-	MOVD dst_base+0(FP), R0
-	MOVD x_base+24(FP), R1
-	MOVD y_base+48(FP), R2
-	MOVD x_len+32(FP), R3
-	MOVB shift+72(FP), R4
-	MOVBU op+73(FP), R5
-	RUST(gre_zip64)
 	RET
 
 TEXT ·format(SB),NOSPLIT|NOFRAME,$0-72

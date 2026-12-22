@@ -5,6 +5,17 @@ import (
 	"runtime"
 )
 
+// Error analysis for the float64 quotient estimates in this package.
+//
+// u is 2^-53, the largest relative error of one conversion or operation. Each reciprocal is
+// scaled down by more than the accumulated error, so an estimate never exceeds the true quotient
+// and no partial remainder is negative. The last estimate adds a constant that leaves it at the
+// true quotient or one above it, and the borrow of the final subtraction takes that one back.
+// mod needs no scaled reciprocal: it rounds once to nearest and corrects by the sign.
+//
+// The compiler may fuse x*y+z or not. Products next to an addition are by a power of two, which is
+// exact both ways, except in the last estimate, where the slack covers both forms.
+
 func div(d, e Decimal) Decimal {
 	if runtime.GOARCH == "amd64" && e.hi-2 < (1<<30)-2 && d.hi>>16 < e.hi && (d.flags-e.flags)&32 == 0 {
 		return d.divFast(e)
@@ -20,7 +31,7 @@ func div(d, e Decimal) Decimal {
 }
 
 func divScaled(d, e Decimal) Decimal {
-	for p := uint32(maxPrec); ; p-- {
+	for p := uint32(maxPrec); ; {
 		m := &divScales[(divOffset+e.flags-d.flags+p-maxPrec)&63]
 		mid, lo := bits.Mul64(d.lo, m.lo)
 		top, x := bits.Mul64(d.hi, m.lo)
@@ -45,9 +56,30 @@ func divScaled(d, e Decimal) Decimal {
 			}
 			return decimal(ql, qh, (d.flags^e.flags)&negative|p)
 		}
+		p -= min(p, excess(high, top, e))
 	}
 }
 
+// excess returns a lower bound, at least one, on the decimal digits a quotient must lose
+// to fit 128 bits. h:l is the high half of the numerator and must be at least e.
+// h:l/e > 2^(n-1), so more than (n-1)*log10(2) digits must go. 1233/4096 < log10(2).
+func excess(h, l uint64, e Decimal) uint32 {
+	n := bitLen(h, l) - bitLen(e.hi, e.lo)
+	return uint32(1 + max(n-1, 0)*1233>>12)
+}
+
+func bitLen(h, l uint64) int {
+	n := 64
+	if h == 0 {
+		h, n = l, 0
+	}
+	return n + bits.Len64(h)
+}
+
+// mod computes the quotient in one step. The estimate has an error of 6u, so below 2^48 it is
+// within 0.19 of the true quotient, and rounding to nearest leaves a remainder in (-e, e).
+// d.hi != 0 makes the bit dropped from d.lo negligible. The divisor stays below 2^127 so that
+// bit 127 of the remainder is its sign.
 func mod(d, e Decimal) Decimal {
 	if e.hi-1 < 1<<63-1 && d.hi != 0 && d.Prec() <= e.Prec() {
 		n := divisors[(e.flags-d.flags)&31]
@@ -82,12 +114,17 @@ func modFull(d, e Decimal) Decimal {
 
 func wideRem(b, c, d uint64, e Decimal) (uint64, uint64) {
 	if e.hi == 0 {
-		return 0, rem128(rem128(b, c, e.lo), d, e.lo)
+		if b != 0 {
+			c = rem128(b, c, e.lo)
+		}
+		return 0, rem128(c, d, e.lo)
 	}
 	_, _, hi, lo := wideQuotient(0, b, c, d, e)
 	return hi, lo
 }
 
+// wideDigit is one step of Knuth's algorithm D (TAOCP 4.3.1) for a two-word divisor u:v with the
+// top bit of u set and top:mid < u:v. The estimate is at most two too large.
 func wideDigit(top, mid, lo, u, v uint64) (uint64, uint64, uint64) {
 	q, r, carry := ^uint64(0), mid, uint64(0)
 	if top == 0 {
@@ -109,6 +146,15 @@ func wideDigit(top, mid, lo, u, v uint64) (uint64, uint64, uint64) {
 }
 
 func wideQuotient(a, b, c, d uint64, e Decimal) (qh, ql, h, l uint64) {
+	if runtime.GOARCH == "arm64" {
+		// Two bits.Div64 calls are slower here than the float estimate. The remainder is
+		// below e, so the low 128 bits of n-q*e are enough.
+		qh, ql = div128(a, b, c, d, e)
+		t, x := bits.Mul64(ql, e.lo)
+		l, k := bits.Sub64(d, x, 0)
+		h, _ = bits.Sub64(c, t+ql*e.hi+qh*e.lo, k)
+		return qh, ql, h, l
+	}
 	s := bits.LeadingZeros64(e.hi)
 	t := 64 - s
 	u, v := e.hi<<s|e.lo>>t, e.lo<<s
@@ -120,6 +166,11 @@ func wideQuotient(a, b, c, d uint64, e Decimal) (qh, ql, h, l uint64) {
 	return qh, ql, h >> s, l>>s | h<<t
 }
 
+// div128 divides a:b:c:d by e, for a:b < e and e >= 2^64, in digits of 40, 44 and 44 bits.
+// The estimates have an error of at most 8u and the reciprocal is 16u low, so a digit is at most
+// 24u of the quotient too small: 0.003 of a unit after the first digit and 0.05 after the second.
+// The first digit is zero when the quotient is below 2^88, which the condition tests.
+// The last quotient is below 2^45: its estimate is within 0.05 of the true value plus one half.
 func div128(a, b, c, d uint64, e Decimal) (uint64, uint64) {
 	inv := (1 - 0x1p-49) / (float64(e.hi)*0x1p64 + float64(e.lo))
 	x := ((float64(a)*0x1p64+float64(b))*0x1p64+float64(c))*0x1p64 + float64(d)

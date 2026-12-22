@@ -6,6 +6,9 @@ func format32(dst uintptr, d Decimal) uint64
 func format48(dst uintptr, d Decimal) uint64
 
 func (d Decimal) longText() string {
+	if d.isDigit() {
+		return d.digitText()
+	}
 	if d.hi < 1e30>>64 {
 		buf := new([32]byte)
 		se := format32(uintptr(unsafe.Pointer(buf)), d)

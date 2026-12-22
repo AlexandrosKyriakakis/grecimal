@@ -1,36 +1,30 @@
 #include "textflag.h"
 
+#define RUST(fn) MOVQ SP, R12; ANDQ $-16, SP; CALL fn(SB); MOVQ R12, SP
+#define FORMAT_FLAGS NOSPLIT
+
+// KERNEL calls the baseline kernel or its x86-64-v4 version. A GOAMD64=v4 build needs no test; other Linux
+// builds test the flag set at start; the other systems have only the baseline kernels.
 #ifdef GOOS_linux
 #ifdef GOAMD64_v4
-#define gre_sum gr4_sum
-#define gre_sum64 gr4_sum64
-#define gre_dot64 gr4_dot64
-#define gre_zip64 gr4_zip64
-#define gre_format32 gr4_format32
-#define gre_format48 gr4_format48
-#define VECTOR 1
+#undef FORMAT_FLAGS
 #define FORMAT_FLAGS NOSPLIT|NOFRAME
-#define KERNEL(fn) CALL fn(SB)
+#define KERNEL(base, v4) RUST(v4)
+#define FORMAT_KERNEL(base, v4) CALL v4(SB)
+#else
+#define KERNEL(base, v4) MOVQ SP, R12; ANDQ $-16, SP; CMPB ·useAVX512(SB), $0; JNE 3(PC); CALL base(SB); JMP 2(PC); CALL v4(SB); MOVQ R12, SP
+#define FORMAT_KERNEL(base, v4) KERNEL(base, v4)
 #endif
+#else
+#define KERNEL(base, v4) RUST(base)
+#define FORMAT_KERNEL(base, v4) RUST(base)
 #endif
 
-#define RUST(fn) MOVQ SP, R12; ANDQ $-16, SP; CALL fn(SB); MOVQ R12, SP
-
-#ifndef VECTOR
-#define VECTOR 0
-#define FORMAT_FLAGS NOSPLIT
-#define KERNEL(fn) RUST(fn)
-#endif
-
-TEXT ·avx512(SB),NOSPLIT,$0-1
-	MOVB $VECTOR, ret+0(FP)
-	RET
-
-TEXT ·sum(SB),NOSPLIT,$0-40
-	LEAQ ret+16(FP), DI
-	MOVQ ptr+0(FP), SI
-	MOVQ n+8(FP), DX
-	RUST(gre_sum)
+TEXT ·sum(SB),$0-48
+	LEAQ ret+24(FP), DI
+	MOVQ x_base+0(FP), SI
+	MOVQ x_len+8(FP), DX
+	KERNEL(gre_sum, gr4_sum)
 	RET
 
 #ifdef GOOS_linux
@@ -46,7 +40,7 @@ TEXT ·sum64(SB),$0-56
 	MOVQ x_base+0(FP), SI
 	MOVQ x_len+8(FP), DX
 	MOVBLZX p+24(FP), CX
-	RUST(gre_sum64)
+	KERNEL(gre_sum64, gr4_sum64)
 	RET
 
 TEXT ·dot64(SB),$0-80
@@ -55,26 +49,16 @@ TEXT ·dot64(SB),$0-80
 	MOVQ y_base+24(FP), DX
 	MOVQ x_len+8(FP), CX
 	MOVBLZX p+48(FP), R8
-	RUST(gre_dot64)
+	KERNEL(gre_dot64, gr4_dot64)
 	RET
 
-TEXT ·zip64(SB),$0-74
-	MOVQ dst_base+0(FP), DI
-	MOVQ x_base+24(FP), SI
-	MOVQ y_base+48(FP), DX
-	MOVQ x_len+32(FP), CX
-	MOVBLSX shift+72(FP), R8
-	MOVBLZX op+73(FP), R9
-	RUST(gre_zip64)
-	RET
-
-#define FORMAT(name, symbol) \
+#define FORMAT(name, base, v4) \
 TEXT name(SB),FORMAT_FLAGS,$0-40; \
 	MOVQ dst+0(FP), DI; \
 	LEAQ d+8(FP), SI; \
-	KERNEL(symbol); \
+	FORMAT_KERNEL(base, v4); \
 	MOVQ AX, ret+32(FP); \
 	RET
 
-FORMAT(·format32, gre_format32)
-FORMAT(·format48, gre_format48)
+FORMAT(·format32, gre_format32, gr4_format32)
+FORMAT(·format48, gre_format48, gr4_format48)

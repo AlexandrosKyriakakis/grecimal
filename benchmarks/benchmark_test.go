@@ -124,6 +124,7 @@ func BenchmarkSum(b *testing.B) {
 func BenchmarkColumn(b *testing.B) {
 	const n = 4096
 	x, y := grecimal.Column{Coeffs: make([]int64, n), Prec: 4}, grecimal.Column{Coeffs: make([]int64, n), Prec: 4}
+	dst := make([]int64, n) // on the heap, so its alignment does not depend on a stack frame
 	zx, zy := make([]z.Decimal, n), make([]z.Decimal, n)
 	ux, uy := make([]u.Decimal, n), make([]u.Decimal, n)
 	for i := range n {
@@ -151,7 +152,6 @@ func BenchmarkColumn(b *testing.B) {
 		}
 	})
 	b.Run("Add/grecimal", func(b *testing.B) {
-		dst := make([]int64, n)
 		for b.Loop() {
 			x.Add(dst, y)
 		}
@@ -173,7 +173,6 @@ func BenchmarkColumn(b *testing.B) {
 		}
 	})
 	b.Run("Sub/grecimal", func(b *testing.B) {
-		dst := make([]int64, n)
 		for b.Loop() {
 			x.Sub(dst, y)
 		}
@@ -195,7 +194,6 @@ func BenchmarkColumn(b *testing.B) {
 		}
 	})
 	b.Run("Mul/grecimal", func(b *testing.B) {
-		dst := make([]int64, n)
 		for b.Loop() {
 			x.Mul(dst, y)
 		}

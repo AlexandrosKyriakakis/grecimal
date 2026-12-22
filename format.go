@@ -24,15 +24,26 @@ func (d Decimal) String() string {
 	return d.text(shortText, Decimal.longText)
 }
 
+// text passes a coefficient below 10 to wide, where the check for a digit slows down fewer values.
 func (d Decimal) text(small func(uint64, uint32) string, wide func(Decimal) string) string {
-	if d.hi != 0 || d.Prec() > 8 || d.lo >= 100_000_000_000_000 {
+	if d.hi != 0 || d.Prec() > 8 || d.lo-10 >= 100_000_000_000_000-10 {
 		return wide(d)
 	}
 	return small(d.lo, d.flags)
 }
 
+func (d Decimal) isDigit() bool { return d.hi == 0 && d.lo < 10 && d.Prec() <= 8 }
+
+// digitText returns a single digit from static storage, as strconv.Itoa does.
+func (d Decimal) digitText() string {
+	if d.flags == 0 {
+		return "0123456789"[d.lo : d.lo+1]
+	}
+	return shortText(d.lo, d.flags)
+}
+
 func shortText(lo uint64, flags uint32) string {
-	return unsafe.String(narrow(new([16]byte), lo, flags))
+	return unsafe.String(narrow(new([16]byte), lo, flags, 0))
 }
 
 var digitReciprocals = [...]uint64{
@@ -41,7 +52,9 @@ var digitReciprocals = [...]uint64{
 	(1<<64)/10_000 + 1,
 }
 
-func narrow(buf *[16]byte, lo uint64, flags uint32) (*byte, uint8) {
+const fixedWidth = 1 << 63 // for narrow: a last digit that is not 0, so trailing zeros stay
+
+func narrow(buf *[16]byte, lo uint64, flags uint32, last uint64) (*byte, uint8) {
 	p := int(flags & 15)
 	q1, _ := bits.Mul64(lo>>12, digitReciprocals[0])
 	q2, _ := bits.Mul64(lo>>8, digitReciprocals[1])
@@ -55,7 +68,7 @@ func narrow(buf *[16]byte, lo uint64, flags uint32) (*byte, uint8) {
 	}
 	point := 15 - p
 	start = min(start, point) - 1
-	tail := bits.LeadingZeros64(b^zeros) / 8
+	tail := bits.LeadingZeros64(b^zeros|last) / 8
 	end := 16 - tail
 	if tail >= p {
 		end = point
@@ -84,7 +97,25 @@ func (d Decimal) appendTo(dst []byte, small func(uint64, uint32) string, wide ap
 
 func (d Decimal) AppendText(b []byte) ([]byte, error) { return d.Append(b), nil }
 
+// fixedNarrow reports the coefficient and flags of d rounded to places when narrow can print them.
+func (d Decimal) fixedNarrow(places uint8) (uint64, uint32, bool) {
+	d = d.Round(places)
+	h, l := bits.Mul64(d.lo, divisors[(places-d.Prec())&31])
+	return l, d.flags&negative | uint32(places), d.hi|h == 0 && l < 100_000_000_000_000
+}
+
 func (d Decimal) AppendFixed(b []byte, places uint8) []byte {
+	if places <= 8 && d.hi == 0 {
+		if l, flags, ok := d.fixedNarrow(places); ok {
+			var buf [16]byte
+			p, n := narrow(&buf, l, flags, fixedWidth)
+			return append(b, unsafe.Slice(p, n)...)
+		}
+	}
+	return d.appendPadded(b, places)
+}
+
+func (d Decimal) appendPadded(b []byte, places uint8) []byte {
 	start := len(b)
 	b = d.Round(places).Append(b)
 	if places == 0 {
@@ -98,13 +129,19 @@ func (d Decimal) AppendFixed(b []byte, places uint8) []byte {
 		b = append(b, '.')
 		i = len(b)
 	}
-	for len(b)-i < int(places) {
-		b = append(b, '0')
+	const zeros = "00000000000000000000000000000000"
+	for n := int(places) - (len(b) - i); n > 0; n -= len(zeros) {
+		b = append(b, zeros[:min(n, len(zeros))]...)
 	}
 	return b
 }
 
 func (d Decimal) StringFixed(places uint8) string {
+	if places <= 8 && d.hi == 0 {
+		if l, flags, ok := d.fixedNarrow(places); ok {
+			return unsafe.String(narrow(new([16]byte), l, flags, fixedWidth))
+		}
+	}
 	var buf [296]byte
-	return string(d.AppendFixed(buf[:0], places))
+	return string(d.appendPadded(buf[:0], places))
 }
