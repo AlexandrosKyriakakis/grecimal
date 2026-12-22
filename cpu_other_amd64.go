@@ -2,4 +2,4 @@
 
 package grecimal
 
-const useAVX512 = false
+const useAVX512, hasIFMA, useAVX2 = false, false, false

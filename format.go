@@ -25,11 +25,11 @@ func (d Decimal) String() string {
 }
 
 // text passes a coefficient below 10 to wide, where the check for a digit slows down fewer values.
-func (d Decimal) text(small func(uint64, uint32) string, wide func(Decimal) string) string {
+func (d Decimal) text(small func(uint64, uint32, uint64) string, wide func(Decimal) string) string {
 	if d.hi != 0 || d.Prec() > 8 || d.lo-10 >= 100_000_000_000_000-10 {
 		return wide(d)
 	}
-	return small(d.lo, d.flags)
+	return small(d.lo, d.flags, 0)
 }
 
 func (d Decimal) isDigit() bool { return d.hi == 0 && d.lo < 10 && d.Prec() <= 8 }
@@ -39,12 +39,31 @@ func (d Decimal) digitText() string {
 	if d.flags == 0 {
 		return "0123456789"[d.lo : d.lo+1]
 	}
-	return shortText(d.lo, d.flags)
+	return shortText(d.lo, d.flags, 0)
 }
 
-func shortText(lo uint64, flags uint32) string {
-	return unsafe.String(narrow(new([16]byte), lo, flags, 0))
+func shortText(lo uint64, flags uint32, last uint64) string {
+	buf := new([16]byte)
+	if textKernel {
+		return unsafe.String(&buf[0], writeText(&buf[0], lo, flags, last))
+	}
+	return unsafe.String(narrow(buf, lo, flags, last))
 }
+
+// writeText writes what narrow would, at most 16 characters, to dst. If last is 0 it may write all 16 bytes,
+// otherwise nothing behind the text.
+//
+//go:noescape
+func writeText(dst *byte, lo uint64, flags uint32, last uint64) int
+
+// writeNarrow is writeText without AVX2.
+func writeNarrow(dst *byte, lo uint64, flags uint32, last uint64) int {
+	var buf [16]byte
+	p, n := narrow(&buf, lo, flags, last&fixedWidth)
+	return copy(unsafe.Slice(dst, n), unsafe.Slice(p, n))
+}
+
+func end(b []byte) *byte { return (*byte)(unsafe.Add(unsafe.Pointer(unsafe.SliceData(b)), len(b))) }
 
 var digitReciprocals = [...]uint64{
 	(1<<64)/(1_000_000_000_000>>12) + 1,
@@ -52,7 +71,10 @@ var digitReciprocals = [...]uint64{
 	(1<<64)/10_000 + 1,
 }
 
-const fixedWidth = 1 << 63 // for narrow: a last digit that is not 0, so trailing zeros stay
+const (
+	fixedWidth = 1 << 63 // for narrow: a last digit that is not 0, so trailing zeros stay
+	tight      = 1       // for writeText: no trailing zeros, and nothing behind the text
+)
 
 func narrow(buf *[16]byte, lo uint64, flags uint32, last uint64) (*byte, uint8) {
 	p := int(flags & 15)
@@ -85,14 +107,17 @@ func narrow(buf *[16]byte, lo uint64, flags uint32, last uint64) (*byte, uint8) 
 type appender func(Decimal, []byte) []byte
 
 func (d Decimal) Append(dst []byte) []byte {
+	if textKernel && !race && d.lo < 10_000_000_000_000 && d.hi == 0 && d.Prec() <= 8 && cap(dst)-len(dst) >= 15 {
+		return dst[:len(dst)+writeText(end(dst), d.lo, d.flags, tight)]
+	}
 	return d.appendTo(dst, shortText, Decimal.appendWide)
 }
 
-func (d Decimal) appendTo(dst []byte, small func(uint64, uint32) string, wide appender) []byte {
+func (d Decimal) appendTo(dst []byte, small func(uint64, uint32, uint64) string, wide appender) []byte {
 	if d.lo >= 100_000_000_000_000 || d.hi != 0 || d.Prec() > 8 {
 		return wide(d, dst)
 	}
-	return append(dst, small(d.lo, d.flags)...)
+	return append(dst, small(d.lo, d.flags, 0)...)
 }
 
 func (d Decimal) AppendText(b []byte) ([]byte, error) { return d.Append(b), nil }
@@ -107,9 +132,10 @@ func (d Decimal) fixedNarrow(places uint8) (uint64, uint32, bool) {
 func (d Decimal) AppendFixed(b []byte, places uint8) []byte {
 	if places <= 8 && d.hi == 0 {
 		if l, flags, ok := d.fixedNarrow(places); ok {
-			var buf [16]byte
-			p, n := narrow(&buf, l, flags, fixedWidth)
-			return append(b, unsafe.Slice(p, n)...)
+			if textKernel && !race && cap(b)-len(b) >= 16 {
+				return b[:len(b)+writeText(end(b), l, flags, fixedWidth)]
+			}
+			return append(b, shortText(l, flags, fixedWidth)...)
 		}
 	}
 	return d.appendPadded(b, places)
@@ -139,7 +165,7 @@ func (d Decimal) appendPadded(b []byte, places uint8) []byte {
 func (d Decimal) StringFixed(places uint8) string {
 	if places <= 8 && d.hi == 0 {
 		if l, flags, ok := d.fixedNarrow(places); ok {
-			return unsafe.String(narrow(new([16]byte), l, flags, fixedWidth))
+			return shortText(l, flags, fixedWidth)
 		}
 	}
 	var buf [296]byte

@@ -7,25 +7,29 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+	"unsafe"
 )
 
-func (d Decimal) MarshalText() ([]byte, error) { return d.marshal(false), nil }
-
-func (d Decimal) MarshalJSON() ([]byte, error) { return d.marshal(true), nil }
-
-func (d Decimal) marshal(quoted bool) []byte {
-	var buf [48]byte
-	b := buf[:0]
-	if quoted {
-		b = append(b, '"')
+func (d Decimal) MarshalText() ([]byte, error) {
+	s := d.String()
+	if len(s) < 2 && d.flags == 0 { // static storage
+		return []byte(s), nil
 	}
-	b = d.Append(b)
-	if quoted {
-		b = append(b, '"')
+	return unsafe.Slice(unsafe.StringData(s), len(s)), nil
+}
+
+func (d Decimal) MarshalJSON() ([]byte, error) {
+	var b []byte
+	switch {
+	case d.hi != 0: // at most 39 digits, a minus, a point and the quotes
+		b = new([48]byte)[:1]
+	case d.lo >= 1_000_000_000_000 || d.Prec() > 8: // at most 20 digits
+		b = new([24]byte)[:1]
+	default: // at most 12 digits
+		b = new([16]byte)[:1]
 	}
-	out := make([]byte, len(b))
-	copy(out, b)
-	return out
+	b[0] = '"'
+	return append(d.Append(b), '"'), nil
 }
 
 func (d *Decimal) setDecoded(v Decimal, err error) error {
@@ -39,7 +43,7 @@ func (d *Decimal) UnmarshalText(b []byte) error {
 	if d == nil {
 		return ErrNilReceiver
 	}
-	return d.setDecoded(ParseBytes(b))
+	return d.setDecoded(NewFromString(view(b)))
 }
 
 func (d *Decimal) UnmarshalJSON(b []byte) error {

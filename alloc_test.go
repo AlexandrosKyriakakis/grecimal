@@ -3,6 +3,7 @@
 package grecimal
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"strings"
@@ -44,7 +45,7 @@ type operands struct {
 // allocations are the only heap allocations of the package: each of these functions returns new text or bytes.
 var allocations = map[string]float64{
 	"Decimal.String": 1, "Decimal.StringFixed": 1, "Decimal.MarshalText": 1, "Decimal.MarshalJSON": 1, "Decimal.MarshalBinary": 1,
-	"Decimal.Value": 2, "NullDecimal.Value": 2, "StrictNullDecimal.Value": 2, "StrictSQLDecimal.Value": 2, // the string and its interface
+	"Decimal.Value": 1, "NullDecimal.Value": 1, "StrictNullDecimal.Value": 1, "StrictSQLDecimal.Value": 1,
 	"NullDecimal.MarshalText": 1, "NullDecimal.MarshalJSON": 1, "StrictNullDecimal.MarshalText": 1, "StrictNullDecimal.MarshalJSON": 1,
 }
 
@@ -211,10 +212,60 @@ func TestAllocations(t *testing.T) {
 			t.Errorf("String(%s): %v allocations, want 0", s, got)
 		}
 	}
+	for _, a := range []operands{{d: d("7")}, {d: Decimal{lo: 20, flags: 1}}, {d: Decimal{flags: 2}}} { // 7, 2.0 and 0.00
+		if got := testing.AllocsPerRun(5, func() { outB, outE = a.d.MarshalText() }); got != 1 {
+			t.Errorf("MarshalText(%+v): %v allocations, want 1", a.d, got)
+		}
+	}
 	for _, name := range exported(t) {
 		if calls[name] == nil {
 			t.Errorf("%s is not tested", name)
 		}
 	}
 	t.Logf("%d functions and methods, %d of them return new memory", len(calls), len(allocations))
+}
+
+// TestStackMemory checks that memory of the caller can stay on its stack.
+func TestStackMemory(t *testing.T) {
+	d := RequireFromString("-12.5")
+	for name, call := range map[string]func() error{
+		"Columns": func() error {
+			x, y, dst := [8]int64{1, 2, 3}, [8]int64{4, 5, 6}, [8]int64{}
+			a, b := Column{x[:], 2}, Column{y[:], 3}
+			_, err1 := a.Add(dst[:], b)
+			_, err2 := a.Sub(dst[:], b)
+			_, err3 := a.Mul(dst[:], b)
+			_, err4 := a.Sum()
+			_, err5 := a.Dot(b)
+			return cmp.Or(err1, err2, err3, err4, err5)
+		},
+		"Lists": func() error {
+			list := [19]Decimal{d, d.Neg()}
+			_, err1 := Sum(d, list[:]...)
+			_, err2 := Avg(d, list[:]...)
+			_, err3 := AvgExact(d, list[:]...)
+			_, err4 := AvgRound(d, 2, ToNearestEven, list[:]...)
+			outD, outR = Min(d, list[:]...), Max(d, list[:]...)
+			return cmp.Or(err1, err2, err3, err4)
+		},
+		"Text": func() error {
+			var b, c [64]byte
+			var e, f, g Decimal
+			text := d.AppendFixed(b[:0], 4)
+			_, err1 := NewFromString(string(text))
+			_, err2 := NewFromStringTrunc(string(text))
+			_, err3 := ParseBytes(text)
+			_, err4 := ParseBytesTrunc(text)
+			err5, err6 := e.UnmarshalText(text), f.UnmarshalJSON(d.Append(c[:0]))
+			_, err7 := d.AppendText(b[:0])
+			binary, err8 := d.AppendBinary(c[:0])
+			err9 := g.UnmarshalBinary(binary)
+			outD, outR, outOK = e, f, g.Equal(e)
+			return cmp.Or(err1, err2, err3, err4, err5, err6, err7, err8, err9)
+		},
+	} {
+		if got := testing.AllocsPerRun(5, func() { outE = call() }); got != 0 || outE != nil {
+			t.Errorf("%s: %v allocations, error %v", name, got, outE)
+		}
+	}
 }

@@ -121,6 +121,30 @@ func TestAggregates(t *testing.T) {
 	}
 }
 
+// Many values are equal at different scales, and the first one counts. The last ones are often too wide for the kernel.
+func TestLeast(t *testing.T) {
+	s := source{rand.New(rand.NewPCG(5, 6))}
+	for n := range 3000 {
+		d := make([]Decimal, 1+s.IntN(1+n%40)+n/2999*chunk)
+		low, high, wide := 0, 0, s.IntN(2*len(d))
+		for i := range d {
+			k, m := s.IntN(1+n%18), uint64(s.IntN(4))
+			if d[i] = decimal(m*divisors[k], 0, uint32(k+n%3)|uint32(s.IntN(2))<<31); i >= wide {
+				d[i] = [...]Decimal{{lo: 1<<63 - 1}, {lo: 1<<64 - 1}, {hi: 1}, {hi: 10, flags: 1}, {lo: 1<<64 - 1, flags: 19 | negative}}[s.IntN(5)]
+			}
+			if d[i].Cmp(d[low]) < 0 {
+				low = i
+			}
+			if d[i].Cmp(d[high]) > 0 {
+				high = i
+			}
+		}
+		if got := [...]Decimal{Min(d[0], d[1:]...), Max(d[0], d[1:]...)}; got != [...]Decimal{d[low], d[high]} {
+			t.Fatalf("%v\ngot %v, want %v %v", d[:min(len(d), 50)], got, d[low], d[high])
+		}
+	}
+}
+
 // Sum adds in int64 or in 128 bits while no total can overflow. Equal coefficients reach these limits exactly.
 func TestSumLimit(t *testing.T) {
 	for _, n := range [...]int{3, 4, 8, 9, 12, 13, 14, 63, 64, 65, 66, 512, 513, 514, 1023, 1024, 1025, 1026, 2048, 2049} {
@@ -137,6 +161,25 @@ func TestSumLimit(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// The values of the first block add up to zero, but their scale counts.
+func TestSumZeroBlock(t *testing.T) {
+	x := make([]Decimal, chunk+9)
+	for i := range x {
+		if x[i].lo = 1; i < chunk {
+			x[i].flags = 4 | uint32(i&1)<<31
+		}
+	}
+	for _, first := range []uint64{0, 5} {
+		if got, err := Sum(Decimal{lo: first}, x...); got != (Decimal{lo: (first + 9) * 1e4, flags: 4}) || err != nil {
+			t.Errorf("%d and zeros: %+v %v", first, got, err)
+		}
+	}
+	// Nothing is left after the first block.
+	if got, err := Sum(One, x[9:]...); got != (Decimal{lo: 10*1e4 - 1, flags: 4}) || err != nil {
+		t.Errorf("one block: %+v %v", got, err)
 	}
 }
 

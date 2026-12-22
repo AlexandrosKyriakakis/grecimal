@@ -64,6 +64,11 @@ func TestPowerTables(t *testing.T) {
 		}
 		checkTable(t, k, p)
 	}
+	for k := range divisors {
+		if (k == 0 || k > maxPrec) && divisors[k] != 1 {
+			t.Fatalf("divisors[%d] = %d", k, divisors[k])
+		}
+	}
 	for k := range 2*maxPrec + 1 { // limit is the largest word that 10^k scales to at most 128 bits
 		s, limit := divScales[(k+divOffset-maxPrec)&63], new(big.Int).Sub(pow(2, 128), one)
 		if limit.Div(limit, pow(10, k)); limit.BitLen() > 64 {

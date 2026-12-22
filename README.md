@@ -30,12 +30,12 @@ Geometric means of median ns/op. The scalar suite measures ten operations on 256
 
 | Workload | grecimal | zerodecimal | udecimal | vs zerodecimal | vs udecimal |
 |:--|--:|--:|--:|--:|--:|
-| M5 Max · Scalar (30) | 1.411 | 3.277 | 7.899 | 2.32× | 5.60× |
-| M5 Max · Varied (10) | 1.825 | 3.942 | 9.363 | 2.16× | 5.13× |
-| C4D v4 · Scalar (30) | 2.473 | 5.304 | 9.385 | 2.14× | 3.79× |
-| C4D v4 · Varied (10) | 2.757 | 4.780 | 12.174 | 1.73× | 4.42× |
-| C4D v1 · Scalar (30) | 2.534 | 5.344 | 9.405 | 2.11× | 3.71× |
-| C4D v1 · Varied (10) | 2.733 | 4.813 | 12.131 | 1.76× | 4.44× |
+| M5 Max · Scalar (30) | 1.407 | 3.274 | 7.900 | 2.33× | 5.61× |
+| M5 Max · Varied (10) | 1.762 | 3.894 | 9.373 | 2.21× | 5.32× |
+| C4D v4 · Scalar (30) | 2.453 | 5.299 | 9.376 | 2.16× | 3.82× |
+| C4D v4 · Varied (10) | 2.490 | 4.778 | 11.944 | 1.92× | 4.80× |
+| C4D v1 · Scalar (30) | 2.449 | 5.336 | 9.352 | 2.18× | 3.82× |
+| C4D v1 · Varied (10) | 2.567 | 4.831 | 11.898 | 1.88× | 4.64× |
 
 grecimal had the lowest median time in all 30 scalar cases on each of the three builds.
 
@@ -47,37 +47,37 @@ The table shows median ns/op before and after optimization. We alternated [the f
 
 | Operation | M5 Max | C4D v4 | C4D v1 |
 |:--|--:|--:|--:|
-| Wide `Parse` | 4.93 → 4.35 | 18.20 → 7.42 | 12.32 → 10.08 |
-| Wide `Mul` | 3.49 → 2.34 | 8.56 → 3.93 | 9.04 → 3.93 |
-| Mixed `Add` | 2.11 → 1.17 | 2.44 → 1.55 | 2.44 → 1.55 |
-| Mixed `Sub` | 1.96 → 1.16 | 2.54 → 1.81 | 2.54 → 1.80 |
+| Wide `Parse` | 5.28 → 4.74 | 18.12 → 5.86 | 12.26 → 5.97 |
+| Wide `Mul` | 3.90 → 2.43 | 8.52 → 3.91 | 9.01 → 3.91 |
+| Mixed `Add` | 2.08 → 1.22 | 2.42 → 1.54 | 2.43 → 1.56 |
+| Mixed `Sub` | 2.12 → 1.23 | 2.52 → 1.94 | 2.52 → 1.96 |
 
-Across those 26 cases, the geometric mean speedup was 1.17× on M5 Max and 1.25× on both C4D builds. Three cases took over 1% longer. On M5 Max, wide `Mod` took 5.3% longer and varied `Div` took 5.5% longer. Same-scale chained addition took 7.6% longer on C4D v4.
+Across those 26 cases, the geometric mean speedup was 1.19× on M5 Max, 1.31× on C4D v4 and 1.32× on C4D v1. Six cases took over 1% longer. On M5 Max, mixed `Div` took 7.1% longer, varied `Mod` 5.4%, varied `Div` 2.6% and same-scale `Mod` 1.2%. On C4D v4, wide `Mod` took 1.7% longer and same-scale chained addition 1.2%.
 
 ### Packed columns
 
-Median ns per 4,096 values. Each bold row shows the geometric mean across five operations. grecimal uses packed coefficients and preallocated destinations. Both reference libraries use slices of decimals. These results predate the overflow checks of `Column`.
+Median ns per 4,096 values. Each bold row shows the geometric mean across five operations. grecimal uses packed coefficients and preallocated destinations. Both reference libraries use slices of decimals.
 
 | Workload | grecimal | zerodecimal | udecimal | vs zerodecimal | vs udecimal |
 |:--|--:|--:|--:|--:|--:|
-| M5 Max · Sum | 368.8 | 2,037.0 | 17,575.0 | 5.52× | 47.65× |
-| M5 Max · Add | 388.1 | 7,912.0 | 20,729.0 | 20.39× | 53.41× |
-| M5 Max · Sub | 385.5 | 7,898.0 | 20,649.0 | 20.49× | 53.56× |
-| M5 Max · Mul | 415.9 | 7,644.0 | 22,353.0 | 18.38× | 53.75× |
-| M5 Max · Dot | 735.9 | 10,553.0 | 37,467.0 | 14.34× | 50.91× |
-| **M5 Max · All (5)** | 442.1 | 6,343.1 | 22,901.9 | 14.35× | 51.80× |
-| C4D v4 · Sum | 129.0 | 2,645.0 | 20,964.0 | 20.50× | 162.51× |
-| C4D v4 · Add | 522.5 | 11,215.0 | 26,833.0 | 21.46× | 51.36× |
-| C4D v4 · Sub | 518.7 | 11,054.0 | 28,016.0 | 21.31× | 54.01× |
-| C4D v4 · Mul | 519.6 | 11,159.0 | 30,640.0 | 21.48× | 58.97× |
-| C4D v4 · Dot | 299.9 | 16,881.0 | 48,399.0 | 56.29× | 161.38× |
-| **C4D v4 · All (5)** | 352.6 | 9,081.4 | 29,767.0 | 25.76× | 84.43× |
-| C4D v1 · Sum | 1,005.0 | 2,639.0 | 20,903.0 | 2.63× | 20.80× |
-| C4D v1 · Add | 639.3 | 11,207.0 | 26,944.0 | 17.53× | 42.15× |
-| C4D v1 · Sub | 639.2 | 10,996.0 | 28,132.0 | 17.20× | 44.01× |
-| C4D v1 · Mul | 878.5 | 11,155.0 | 30,822.0 | 12.70× | 35.08× |
-| C4D v1 · Dot | 1,385.0 | 16,627.0 | 48,156.0 | 12.01× | 34.77× |
-| **C4D v1 · All (5)** | 870.4 | 9,038.4 | 29,804.1 | 10.38× | 34.24× |
+| M5 Max · Sum | 241.4 | 1,998.0 | 17,859.0 | 8.28× | 73.98× |
+| M5 Max · Add | 389.4 | 7,737.0 | 20,317.0 | 19.87× | 52.18× |
+| M5 Max · Sub | 402.4 | 7,693.0 | 20,696.0 | 19.12× | 51.43× |
+| M5 Max · Mul | 437.0 | 7,404.0 | 22,199.0 | 16.94× | 50.80× |
+| M5 Max · Dot | 549.2 | 10,506.0 | 37,365.0 | 19.13× | 68.04× |
+| **M5 Max · All (5)** | 390.5 | 6,212.0 | 22,849.7 | 15.91× | 58.52× |
+| C4D v4 · Sum | 128.2 | 2,612.0 | 20,900.0 | 20.37× | 163.03× |
+| C4D v4 · Add | 519.2 | 11,160.0 | 26,715.0 | 21.49× | 51.45× |
+| C4D v4 · Sub | 519.0 | 10,953.0 | 27,937.0 | 21.10× | 53.83× |
+| C4D v4 · Mul | 521.5 | 11,125.0 | 30,637.0 | 21.33× | 58.75× |
+| C4D v4 · Dot | 306.2 | 16,794.0 | 48,302.0 | 54.85× | 157.75× |
+| **C4D v4 · All (5)** | 353.5 | 9,018.3 | 29,693.3 | 25.51× | 84.01× |
+| C4D v1 · Sum | 128.3 | 2,631.0 | 21,002.0 | 20.51× | 163.69× |
+| C4D v1 · Add | 519.7 | 11,148.0 | 26,725.0 | 21.45× | 51.42× |
+| C4D v1 · Sub | 520.2 | 10,948.0 | 27,805.0 | 21.05× | 53.45× |
+| C4D v1 · Mul | 523.2 | 11,131.0 | 30,500.0 | 21.27× | 58.30× |
+| C4D v1 · Dot | 302.7 | 16,803.0 | 48,141.0 | 55.51× | 159.04× |
+| **C4D v1 · All (5)** | 353.2 | 9,030.6 | 29,649.9 | 25.57× | 83.96× |
 
 The full results include `Sum`, chained addition and allocations for [M5 Max](benchmarks.csv), [C4D v4](benchmarks-c4d-zen5.csv) and [C4D v1](benchmarks-c4d.csv).
 
@@ -87,17 +87,17 @@ The suite compares values, stored precision and errors against zerodecimal v1.1.
 
 | Build | Decimal | DivMod | Exact | Parse | Column | Failures |
 |:--|--:|--:|--:|--:|--:|--:|
-| M5 Max | 2,514,395 | 3,007,057 | 2,589,462 | 3,108,512 | 128,415 | 0 |
-| C4D v4 | 530,827 | 636,674 | 557,539 | 623,179 | 20,754 | 0 |
-| C4D v1 | 480,419 | 590,911 | 517,126 | 516,629 | 79,506 | 0 |
+| M5 Max | 2,138,888 | 3,472,068 | 2,514,966 | 3,925,010 | 2,119,807 | 0 |
+| C4D v4 | 144,033 | 619,699 | 170,523 | 586,839 | 305,002 | 0 |
+| C4D v1 | 129,054 | 551,874 | 148,209 | 532,891 | 256,776 | 0 |
 
-The timed runs recorded 15,901,405 executions with zero failures. The `FuzzColumn` counters paused during the timed runs. Separate count-based passes completed another 900,000 column executions with zero failures.
+The timed runs recorded 17,615,639 executions with zero failures.
 
 ## Build and reproduce
 
 The root module has no third-party Go dependencies. Scalar arithmetic runs in Go with fixed-width integers. Some division paths use a floating-point estimate followed by integer correction. Decimal calculations use no `big.Int`. In Go 1.27.5, `database/sql/driver` has a transitive dependency on `math/big`.
 
-Go links precompiled Rust kernels for selected parsing, formatting, summation and column operations. The five `.syso` files cover macOS and Linux on AMD64 and ARM64. On Linux AMD64, a program picks its AVX-512 kernels at startup on Ice Lake, Zen 4 and newer CPUs. `GODEBUG=cpu.avx512f=off` turns them off. A `GOAMD64=v4` build always uses them, so build it only for CPUs that support it.
+Go links precompiled Rust kernels for selected parsing, formatting, summation and column operations. The five `.syso` files cover macOS and Linux on AMD64 and ARM64. On Linux AMD64, a program picks its AVX-512 kernels at startup on Ice Lake, Zen 4 and newer CPUs. `GODEBUG=cpu.avx512f=off` turns them off. Older CPUs use AVX2 for columns, sums and text, unless `GODEBUG=cpu.avx2=off` is set. A `GOAMD64=v4` build always uses AVX-512, so build it only for CPUs that support it.
 
 The [benchmarks](benchmarks/) and [fuzz tests](fuzz/) have separate modules.
 

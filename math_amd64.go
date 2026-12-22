@@ -108,8 +108,14 @@ func correctRound(d Decimal, mode, k uint8, m *power, q uint64) Decimal {
 	return Decimal{q, 0, d.flags - uint32(k)}
 }
 
+// fastDiv is true from Ice Lake and Zen 3 on, the first processors with VAES. They divide 128 by 64 bits in at most
+// 18 cycles, the ones before them in up to 90.
+var fastDiv = detectFastDiv()
+
+func detectFastDiv() bool
+
 func divSplit(h, l, v uint64, flags uint32, high, low divider) Decimal {
-	if h>>32 != 0 || v>>31 != 0 {
+	if fastDiv || h>>32 != 0 || v>>31 != 0 {
 		return high(h, l, v, flags)
 	}
 	return low(h, l, v, flags)
@@ -284,4 +290,128 @@ func divide64(h, m, l, v uint64) (uint64, uint64, uint64) {
 	q, r := bits.Div64(h, m, v)
 	x, r := bits.Div64(r, l, v)
 	return q, x, r
+}
+
+func (d Decimal) GreaterThan(e Decimal) bool        { return e.lessThan(d, Decimal.lessScaled) }
+func (d Decimal) GreaterThanOrEqual(e Decimal) bool { return !d.lessThan(e, Decimal.lessScaled) }
+func (d Decimal) LessThan(e Decimal) bool           { return d.lessThan(e, Decimal.lessScaled) }
+func (d Decimal) LessThanOrEqual(e Decimal) bool    { return !e.lessThan(d, Decimal.lessScaled) }
+
+type test func(Decimal, Decimal) bool
+
+// lessThan compares equal scales with the borrow of d-e. Below zero it takes the borrow of d-e-1, which says that the
+// coefficient of d is not the greater one.
+func (d Decimal) lessThan(e Decimal, scaled test) bool {
+	if d.flags != e.flags {
+		return scaled(d, e)
+	}
+	sign := uint64(d.flags >> 31)
+	_, b := bits.Sub64(d.lo, e.lo, sign)
+	_, b = bits.Sub64(d.hi, e.hi, b)
+	return b != sign
+}
+
+func (d Decimal) lessScaled(e Decimal) bool {
+	return d.lessSplit(e, Decimal.lessNarrow, Decimal.lessWide)
+}
+
+func (d Decimal) lessSplit(e Decimal, narrow, wide test) (r bool) {
+	if d.hi|e.hi == 0 {
+		r = narrow(d, e)
+	} else {
+		r = wide(d, e)
+	}
+	return
+}
+
+func (d Decimal) lessWide(e Decimal) bool { return d.compareScaled(e) < 0 }
+
+func (d Decimal) lessNarrow(e Decimal) bool { return d.scaleBoth(e, lessProduct) }
+
+// scaleBoth multiplies both coefficients, one of them by 1, because no branch predictor knows the order of the scales
+// or the signs of real data. If the signs differ, 0 stands for e.
+func (d Decimal) scaleBoth(e Decimal, less func(x, f, y, g, sign uint64) bool) bool {
+	k := d.flags - e.flags
+	differ := uint64(int64(int32(d.flags^e.flags)) >> 63)
+	return less(d.lo, divisors[-k&63], e.lo&^differ, divisors[k&63], uint64(d.flags>>31))
+}
+
+// lessProduct is lessThan for the coefficients x*f and y*g.
+func lessProduct(x, f, y, g, sign uint64) bool {
+	h, l := bits.Mul64(x, f)
+	t, v := bits.Mul64(y, g)
+	_, b := bits.Sub64(l, v, sign)
+	_, b = bits.Sub64(h, t, b)
+	return b != sign
+}
+
+func Min(first Decimal, rest ...Decimal) Decimal { return least(first, rest, 1) }
+
+func Max(first Decimal, rest ...Decimal) Decimal { return least(first, rest, -1) }
+
+// least returns the first of the least values, or of the greatest ones if sign is -1.
+func least(first Decimal, rest []Decimal, sign int) Decimal {
+	if len(rest) == 1 { // Here the compiler selects without a branch, in a loop it does not.
+		v := rest[0]
+		x, y := v, first
+		if sign < 0 {
+			x, y = first, v
+		}
+		if x.lessSplit(y, Decimal.lessNarrow, Decimal.LessThan) { // lessNarrow is exact for equal scales, too
+			first = v
+		}
+		return first
+	}
+	best := first
+	for len(rest) > 0 && best.hi|rest[0].hi == 0 {
+		x := rest[:min(len(rest), chunk)]
+		raceRead(x)
+		if !leastKey(&best, x, sign) {
+			break
+		}
+		rest = rest[len(x):]
+	}
+	first = best
+	for _, v := range rest {
+		if v.Cmp(first)*sign < 0 {
+			first = v
+		}
+	}
+	return first
+}
+
+// leastKey sets best to the first of the least values of best and x, or of the greatest ones if sign is -1. It returns
+// false and changes nothing if a coefficient does not fit int64.
+//
+//go:noescape
+func leastKey(best *Decimal, x []Decimal, sign int) bool
+
+// inverses[k] is 5^-k modulo 2^128.
+var inverses = func() (a [16][2]uint64) {
+	a[0][0] = 1
+	for i := range 15 {
+		const x = 0xCCCCCCCCCCCCCCCC // 1/5 is x*2^64 + x+1
+		h, l := bits.Mul64(a[i][0], x+1)
+		a[i+1] = [2]uint64{l, h + a[i][0]*x + a[i][1]*(x+1)}
+	}
+	return
+}()
+
+// sumMixed adds one to chunk values of any scales to first. It fails if a scale is above 15, a coefficient of x is at
+// least 2^60, or the total does not fit 128 bits at 15 decimals. wide selects AVX-512.
+//
+//go:noescape
+func sumMixed(first Decimal, x []Decimal, wide bool) (d Decimal, ok bool)
+
+// sumScaled adds in blocks. It gives up on a total of zero between two blocks, which has lost its scale.
+func sumScaled(d Decimal, x []Decimal) (Decimal, bool) {
+	if !useAVX512 && !useAVX2 {
+		return d, false
+	}
+	for ok := true; len(x) > chunk; x = x[chunk:] {
+		if d, ok = sumMixed(d, x[:chunk], useAVX512); !ok || d.IsZero() {
+			return d, false
+		}
+	}
+	return sumMixed(d, x, useAVX512)
 }

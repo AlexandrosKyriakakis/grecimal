@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"time"
+	"unsafe"
 )
 
 var (
@@ -19,7 +20,7 @@ func (d *Decimal) Scan(src any) error {
 	case string:
 		return d.setDecoded(NewFromString(v))
 	case []byte:
-		return d.UnmarshalText(v)
+		return d.setDecoded(NewFromString(view(v)))
 	case int:
 		*d = NewFromInt(int64(v))
 	case int32:
@@ -42,7 +43,27 @@ func (d *Decimal) Scan(src any) error {
 	return nil
 }
 
-func (d Decimal) Value() (driver.Value, error) { return d.String(), nil }
+// Value allocates once, for the text and the string header that an interface needs in memory.
+func (d Decimal) Value() (driver.Value, error) {
+	v := driver.Value("")
+	data := &(*[2]unsafe.Pointer)(unsafe.Pointer(&v))[1] // sync/atomic.Value relies on this layout, too
+	if d.hi == 0 && d.Prec() <= 8 && d.lo < 100_000_000_000_000 {
+		b := new(struct {
+			text string
+			buf  [16]byte
+		})
+		b.text = view(d.Append(b.buf[:0]))
+		*data = unsafe.Pointer(b)
+	} else {
+		b := new(struct {
+			text string
+			buf  [48]byte
+		})
+		b.text = view(d.Append(b.buf[:0]))
+		*data = unsafe.Pointer(b)
+	}
+	return v, nil
+}
 
 type StrictSQLDecimal struct{ Decimal }
 

@@ -27,15 +27,7 @@ TEXT ·sum(SB),$0-48
 	KERNEL(gre_sum, gr4_sum)
 	RET
 
-#ifdef GOOS_linux
-TEXT ·parse(SB),NOSPLIT|NOFRAME,$0-40
-	LEAQ ret+16(FP), DI
-	MOVQ ptr+0(FP), SI
-	MOVQ n+8(FP), DX
-	JMP gr4_parse(SB)
-#endif
-
-TEXT ·sum64(SB),$0-56
+TEXT ·sumRust(SB),$0-56
 	LEAQ ret+32(FP), DI
 	MOVQ x_base+0(FP), SI
 	MOVQ x_len+8(FP), DX

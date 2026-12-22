@@ -1,6 +1,9 @@
 package grecimal
 
-import "math/bits"
+import (
+	"math/bits"
+	"runtime"
+)
 
 type RoundingMode uint8
 
@@ -199,31 +202,28 @@ func (d Decimal) DivRound(e Decimal, places uint8, mode RoundingMode) (Decimal, 
 	}
 	flags := (d.flags^e.flags)&negative | uint32(places)
 	if k := places + e.Prec() - d.Prec(); d.hi|e.hi == 0 && k <= maxPrec {
-		if h, l := bits.Mul64(d.lo, divisors[k&31]); h < e.lo {
+		// With b < e more in the dividend, the quotient is one larger exactly if the remainder is at least e-b. So the
+		// division itself rounds, without a branch that depends on the remainder.
+		var b uint64
+		if mode <= ToNearestEven {
+			b = e.lo >> 1
+		} else if mode.away(flags) {
+			b = e.lo - 1
+		}
+		h, l := bits.Mul64(d.lo, divisors[k&31])
+		l, b = bits.Add64(l, b, 0)
+		if h += b; h < e.lo {
 			var q, r uint64
 			if h == 0 {
-				q = l / e.lo
-				r = l - q*e.lo
+				q, r = l/e.lo, l%e.lo
+			} else if runtime.GOARCH == "amd64" {
+				q, r = bits.Div64(h, l, e.lo)
 			} else {
 				_, q, r = divide64(0, h, l, e.lo)
 			}
-			var up bool
-			switch mode {
-			case ToNearestAway:
-				up = r >= e.lo-r
-			case ToNearestEven:
-				up = r > e.lo-r || r == e.lo-r && q&1 != 0
-			case AwayFromZero:
-				up = r != 0
-			case TowardPositive:
-				up = r != 0 && flags&negative == 0
-			case TowardNegative:
-				up = r != 0 && flags&negative != 0
-			}
-			if up {
-				var c uint64
-				q, c = bits.Add64(q, 1, 0)
-				return Decimal{q, c, flags}, nil
+			if mode == ToNearestEven { // Only a tie leaves no remainder of an even e.
+				_, tie := bits.Sub64(r, 1, 0)
+				q -= tie & q &^ e.lo & 1
 			}
 			return decimal(q, 0, flags), nil
 		}
@@ -246,6 +246,11 @@ func (n uint256) rounded(den uint256, flags uint32, mode RoundingMode) (Decimal,
 	return decimal(q.lo, q.hi, flags), nil
 }
 
+// away reports whether a directed mode moves an inexact value with the sign in flags away from zero.
+func (mode RoundingMode) away(flags uint32) bool {
+	return mode == AwayFromZero || mode == TowardNegative && flags&negative != 0 || mode == TowardPositive && flags&negative == 0
+}
+
 // roundUp returns 1 if the quotient with low word lo and remainder r of den moves away from zero.
 func (r Decimal) roundUp(den uint256, flags uint32, lo uint64, mode RoundingMode) uint64 {
 	tie := uint64(1)
@@ -254,8 +259,7 @@ func (r Decimal) roundUp(den uint256, flags uint32, lo uint64, mode RoundingMode
 	case ToNearestEven:
 		tie = lo & 1
 	default:
-		away := mode == AwayFromZero || mode == TowardNegative && flags&negative != 0 || mode == TowardPositive && flags&negative == 0
-		if away && !r.IsZero() {
+		if mode.away(flags) && !r.IsZero() {
 			return 1
 		}
 		return 0

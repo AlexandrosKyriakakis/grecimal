@@ -9,22 +9,47 @@ import (
 const zeros = 0x3030_3030_3030_3030
 const maxParseLen = 200
 
-func NewFromString(s string) (Decimal, error) { return decode(s, parseNarrow, parseDecimal) }
+// textKernel says that parseText and writeText exist. They need AVX2 and leave everything else to Go code.
+const textKernel = runtime.GOOS == "linux" && runtime.GOARCH == "amd64"
 
-func NewFromStringTrunc(s string) (Decimal, error) { return parseDecimal(s, true) }
+//go:noescape
+func parseText(s string, trunc bool) (Decimal, error)
 
-func ParseBytes(b []byte) (Decimal, error) {
-	if len(b) <= maxParseLen { // longer text is not read
-		raceRead(b)
+func NewFromString(s string) (Decimal, error) {
+	if textKernel {
+		return parseText(s, false)
 	}
-	return NewFromString(unsafe.String(unsafe.SliceData(b), len(b)))
+	return decode(s, parseNarrow, parseDecimal)
 }
 
-func ParseBytesTrunc(b []byte) (Decimal, error) {
-	if len(b) <= maxParseLen { // longer text is not read
+func NewFromStringTrunc(s string) (Decimal, error) {
+	if textKernel {
+		return parseText(s, true)
+	}
+	return parseDecimal(s, true)
+}
+
+// unscale holds 5^-z modulo 2^64 and 10^(16-z). If 10^z divides v = a*10^16 + b, it divides b too,
+// and v/10^z = a*unscale[1][z] + (b>>z)*unscale[0][z].
+var unscale = [2][17]uint64{
+	{
+		0x1, 0xcccccccccccccccd, 0x8f5c28f5c28f5c29, 0x1cac083126e978d5, 0xd288ce703afb7e91,
+		0x5d4e8fb00bcbe61d, 0x790fb65668c26139, 0xe5032477ae8d46a5, 0xc767074b22e90e21,
+		0x8e47ce423a2e9c6d, 0x4fa7f60d3ed61f49, 0xfee64690c913975, 0x3662e0e1cf503eb1,
+		0xa47a2cf9f6433fbd, 0x54186f653140a659, 0x7738164770402145, 0xe4a4d1417cd9a041,
+	},
+	{1e16, 1e15, 1e14, 1e13, 1e12, 1e11, 1e10, 1e9, 1e8, 1e7, 1e6, 1e5, 1e4, 1e3, 1e2, 10, 1},
+}
+
+func ParseBytes(b []byte) (Decimal, error) { return NewFromString(view(b)) }
+
+func ParseBytesTrunc(b []byte) (Decimal, error) { return NewFromStringTrunc(view(b)) }
+
+func view(b []byte) string {
+	if race && len(b) <= maxParseLen { // longer text is not read
 		raceRead(b)
 	}
-	return NewFromStringTrunc(unsafe.String(unsafe.SliceData(b), len(b)))
+	return unsafe.String(unsafe.SliceData(b), len(b))
 }
 
 func RequireFromString(s string) Decimal { return must(NewFromString(s)) }
@@ -90,7 +115,7 @@ func parseDecimal(s string, trunc bool) (Decimal, error) {
 	}
 	if n > 16 {
 		var v Decimal
-		if runtime.GOARCH == "arm64" && runtime.GOOS == "darwin" || runtime.GOOS == "linux" && useAVX512 {
+		if runtime.GOARCH == "arm64" && runtime.GOOS == "darwin" {
 			v = parse(uintptr(unsafe.Pointer(unsafe.StringData(s))), n)
 			runtime.KeepAlive(s)
 		} else {

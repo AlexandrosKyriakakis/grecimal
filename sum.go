@@ -2,24 +2,6 @@ package grecimal
 
 import "math/bits"
 
-func Min(first Decimal, rest ...Decimal) Decimal {
-	for _, v := range rest {
-		if v.LessThan(first) {
-			first = v
-		}
-	}
-	return first
-}
-
-func Max(first Decimal, rest ...Decimal) Decimal {
-	for _, v := range rest {
-		if v.GreaterThan(first) {
-			first = v
-		}
-	}
-	return first
-}
-
 func Sum(first Decimal, rest ...Decimal) (Decimal, error) {
 	switch len(rest) {
 	case 0:
@@ -29,14 +11,20 @@ func Sum(first Decimal, rest ...Decimal) (Decimal, error) {
 	}
 	if len(rest) >= 6 && len(rest) < 1<<31-1 && first.hi|rest[0].hi|rest[1].hi == 0 {
 		raceRead(rest)
+		if len(rest) >= 8 && (first.flags|rest[0].flags|rest[1].flags)&16 == 0 { // sumMixed takes up to 15 decimals
+			if total, ok := sumScaled(first, rest); ok {
+				return total, nil
+			}
+		}
 		var block Decimal
 		if kernelAdds(rest) {
-			block = sum(rest[:min(len(rest), sumSize())])
-			if len(rest) <= sumSize() && !block.IsZero() {
+			block = sum(rest[:min(len(rest), sumSize)])
+			if len(rest) <= sumSize && !block.IsZero() {
 				return first.Add(block)
 			}
 		}
-		if len(rest) >= 12 {
+		// From 2^59 on, a coefficient can only go through the kernel.
+		if len(rest) >= 12 && (!block.IsZero() || (first.lo|rest[0].lo|rest[1].lo)>>59 == 0) {
 			if total, err := sumBlocks(first, rest, block); err == nil {
 				return total, nil
 			}
@@ -51,20 +39,11 @@ func Sum(first Decimal, rest ...Decimal) (Decimal, error) {
 //go:noescape
 func sum(x []Decimal) Decimal
 
-// sumSize returns the number of values to pass to the kernel at once. A block costs little when the
-// kernel gives up on it. The AVX-512 kernel adds mixed scales itself and gets as many as column kernels.
-func sumSize() int {
-	if useAVX512 {
-		return chunk
-	}
-	return 512
-}
+// sumSize is the number of values to pass to the kernel at once. A block costs little when it gives up on it.
+const sumSize = 512
 
-// kernelAdds predicts from two values whether the kernel can add x. The AVX-512 kernel also adds mixed
-// scales, from 32 values on.
-func kernelAdds(x []Decimal) bool {
-	return len(x) > 1 && x[1].Prec() == x[0].Prec() || useAVX512 && len(x) >= 32
-}
+// kernelAdds predicts from two values whether the kernel can add x.
+func kernelAdds(x []Decimal) bool { return len(x) > 1 && x[1].Prec() == x[0].Prec() }
 
 // sumBlocks adds 64-bit coefficients. A block of one scale goes through the kernel, any other into one
 // int64 per scale. block is the kernel's result for the first one, or zero. The error says that a
@@ -104,11 +83,12 @@ func sumBlocks(first Decimal, rest []Decimal, block Decimal) (Decimal, error) {
 	var p uint8
 	same := 0 // values in lo and hi, all of scale p
 	for {
-		x := rest[:min(len(rest), sumSize())]
+		x := rest[:min(len(rest), sumSize)]
 		rest = rest[len(x):]
 		if !block.IsZero() && (same == 0 || block.Prec() == p) {
 			p, same = block.Prec(), same+len(x)
-			lo, hi = accumulate(lo, hi, block)
+			t := total{lo, hi, 0}.add(widen(block))
+			lo, hi = t.lo, t.hi
 		} else {
 			i := 0
 			for ; i <= len(x)-4; i += 4 {
@@ -130,7 +110,7 @@ func sumBlocks(first Decimal, rest []Decimal, block Decimal) (Decimal, error) {
 		}
 		block = Decimal{}
 		if kernelAdds(rest) {
-			block = sum(rest[:min(len(rest), sumSize())])
+			block = sum(rest[:min(len(rest), sumSize)])
 		}
 	}
 	if same > 0 {

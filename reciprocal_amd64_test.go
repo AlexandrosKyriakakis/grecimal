@@ -6,6 +6,14 @@ import (
 	"testing"
 )
 
+// TestDivisionTiers divides as the processors on the other side of fastDiv do.
+func TestDivisionTiers(t *testing.T) {
+	defer func(fast bool) { fastDiv = fast }(fastDiv)
+	fastDiv = !fastDiv
+	t.Run("Contract", TestContract)
+	t.Run("FastPaths", TestFastPaths)
+}
+
 func roundSlow(d Decimal, k, mode uint8) Decimal { return roundWide(d, uint8(d.flags)-k, mode) }
 
 func checkTable(t *testing.T, k int, p *power) {

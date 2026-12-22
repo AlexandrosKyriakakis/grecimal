@@ -6,7 +6,6 @@ import (
 )
 
 const divOffset = 0
-const useAVX512 = false
 
 type power struct {
 	norm, limit, value, m5, hi, lo uint64
@@ -223,3 +222,29 @@ func reduceProduct(h, mid, lo uint64, flags uint32) Decimal {
 	hi, _ = bits.Add64(hi, 0, c)
 	return Decimal{q, hi, flags - uint32(k)}
 }
+
+func (d Decimal) GreaterThan(e Decimal) bool        { return d.compare(e, Decimal.compareScaled) > 0 }
+func (d Decimal) GreaterThanOrEqual(e Decimal) bool { return d.compare(e, Decimal.compareScaled) >= 0 }
+func (d Decimal) LessThan(e Decimal) bool           { return d.compare(e, Decimal.compareScaled) < 0 }
+func (d Decimal) LessThanOrEqual(e Decimal) bool    { return d.compare(e, Decimal.compareScaled) <= 0 }
+
+func Min(first Decimal, rest ...Decimal) Decimal {
+	for _, v := range rest {
+		if v.LessThan(first) {
+			first = v
+		}
+	}
+	return first
+}
+
+func Max(first Decimal, rest ...Decimal) Decimal {
+	for _, v := range rest {
+		if v.GreaterThan(first) {
+			first = v
+		}
+	}
+	return first
+}
+
+// sumScaled needs AVX2.
+func sumScaled(Decimal, []Decimal) (Decimal, bool) { return Decimal{}, false }

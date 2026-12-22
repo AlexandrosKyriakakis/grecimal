@@ -122,12 +122,15 @@ var powers = func() [32]power {
 	return table
 }()
 
-var divisors = func() [32]uint64 {
-	var a [32]uint64
+// divisors[k&63] is 10^k, or 1 if k is negative.
+var divisors = func() (a [64]uint64) {
+	for i := range a {
+		a[i] = 1
+	}
 	for i := range maxPrec + 1 {
 		a[i] = powers[i].value
 	}
-	return a
+	return
 }()
 
 func (d Decimal) scaled(p uint8) (lo, hi, top uint64) {
@@ -196,7 +199,21 @@ func (d Decimal) alignScale(e Decimal, minus operation, mixed checked) (r Decima
 }
 
 func (d Decimal) addScaled(e Decimal) (Decimal, error) {
-	return d.addMixed(e, Decimal.fastAdd, Decimal.mixed)
+	return d.addMixed(e, Decimal.fastAdd, Decimal.addCoarse)
+}
+
+// addCoarse adds d to the value with more decimals. Data mixes both orders, and mixed is a call.
+func (d Decimal) addCoarse(e Decimal) (Decimal, error) {
+	return d.addFlipped(e, Decimal.fastAdd, Decimal.mixed)
+}
+
+func (d Decimal) addFlipped(e Decimal, fast, slow checked) (r Decimal, err error) {
+	if d.hi == 0 && uint8(e.flags) > uint8(d.flags) {
+		r, err = fast(e, d)
+	} else {
+		r, err = slow(d, e)
+	}
+	return
 }
 
 func (d Decimal) addMixed(e Decimal, fast, slow checked) (r Decimal, err error) {
@@ -379,11 +396,6 @@ func reduceSmall(d Decimal) Decimal {
 	hi, _ = bits.Add64(hi, 0, c)
 	return decimal(lo, hi, d.flags-uint32(k))
 }
-
-func (d Decimal) GreaterThan(e Decimal) bool        { return d.compare(e, Decimal.compareScaled) > 0 }
-func (d Decimal) GreaterThanOrEqual(e Decimal) bool { return d.compare(e, Decimal.compareScaled) >= 0 }
-func (d Decimal) LessThan(e Decimal) bool           { return d.compare(e, Decimal.compareScaled) < 0 }
-func (d Decimal) LessThanOrEqual(e Decimal) bool    { return d.compare(e, Decimal.compareScaled) <= 0 }
 
 type comparison func(Decimal, Decimal) int
 

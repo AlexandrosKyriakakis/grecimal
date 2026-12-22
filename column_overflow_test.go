@@ -36,10 +36,14 @@ func TestColumnOverflow(t *testing.T) {
 			sy = min(max(63-sx+max(p+q-19, 0)*10/3+r.IntN(3)-1, 0), 63)
 		}
 		x, y := Column{make([]int64, n), uint8(p)}, Column{make([]int64, n), uint8(q)}
+		change := r.IntN(4) == 0
 		for i := range n {
 			x.Coeffs[i], y.Coeffs[i] = coefficient(sx), coefficient(sy)
 			if n > 1 && r.IntN(4) != 0 { // mostly one large row, so that one row decides
 				x.Coeffs[i] >>= min(r.IntN(8), sx)
+			}
+			if change && r.IntN(16) == 0 { // a kernel for small y must notice
+				x.Coeffs[i], y.Coeffs[i] = y.Coeffs[i], x.Coeffs[i]
 			}
 		}
 		same := r.IntN(8) == 0
@@ -92,6 +96,11 @@ func TestColumnOverflow(t *testing.T) {
 					t.Fatalf("operation %d on %v and %v, row %d: %d, want %s", op, x, y, i, v, want[op][i])
 				}
 			}
+			for _, v := range dst[n:cap(dst)] {
+				if v != 0 {
+					t.Fatalf("operation %d on %d rows wrote behind them", op, n)
+				}
+			}
 		}
 		checkDot(t, x, y, total, &ok[3], &bad[3])
 	}
@@ -114,17 +123,20 @@ func checkDot(t *testing.T, x, y Column, sum *big.Int, ok, bad *int) {
 	}
 }
 
-// TestColumnTotals checks Sum and Dot with values around 2^55, totals around 2^127 and 2^128, and columns
-// longer than one kernel call.
+// TestColumnTotals checks Sum, Dot and Mul with values around 2^51 and 2^55, totals around 2^127 and 2^128, and columns
+// longer than one kernel call. All rows are equal, so no lane of a register can hide the error of another one.
 func TestColumnTotals(t *testing.T) {
 	var ok, bad int
-	for _, n := range []int{1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 31, 32, 33, chunk - 1, chunk, chunk + 1, 2*chunk + 7} {
+	for _, n := range []int{1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 65, 128, 129, chunk - 1, chunk, chunk + 1, 2*chunk + 7} {
 		for _, v := range [][2]int64{
 			{-1 << 63, -1 << 63}, {-1 << 63, 1<<63 - 1}, {1<<63 - 1, 1<<63 - 1}, {1 << 62, 1 << 62},
 			{1 << 56, 1 << 56}, {1<<56 - 1, 1 << 56}, {1 << 56, -1 << 55}, {1 << 63 / 3, 1<<56 + 1}, {-5, 3}, {0, 7},
-			{1<<55 - 1, 1<<55 - 1}, {-1 << 55, -1 << 55}, {1 << 55, 1 << 55}, {-1<<55 - 1, 1<<55 - 1}, {-1 << 55, 1<<55 - 1},
+			{1<<51 - 1, 1<<51 - 1}, {1<<55 - 1, 1<<55 - 1}, {-1 << 55, -1 << 55}, {1 << 55, 1 << 55}, {-1<<55 - 1, 1<<55 - 1}, {-1 << 55, 1<<55 - 1},
+			{1 << 51, 10 << 47}, {1 << 50, 10 << 47}, {1 << 50, 1e13}, // the largest digits in dotDropped
+			{1 << 62, -2}, {1<<62 + 1, -2}, {1<<62 + 1, 2}, // products next to -2^63 and 2^63
+			{-1 << 31, -1 << 31}, {1518500249, 1518500249}, {1518500250, -1518500250}, // 4 products next to 2^63
 		} {
-			for _, p := range [][2]uint8{{0, 0}, {9, 10}, {19, 1}, {19, 19}} {
+			for _, p := range [][2]uint8{{0, 0}, {9, 10}, {19, 1}, {19, 13}, {19, 19}} {
 				x, y := Column{make([]int64, n), p[0]}, Column{make([]int64, n), p[1]}
 				one := new(big.Int).Mul(integer(v[0]), integer(v[1]))
 				one.Quo(one, ten[max(int(p[0]+p[1])-19, 0)])
@@ -135,12 +147,17 @@ func TestColumnTotals(t *testing.T) {
 				if got, err := x.Sum(); got != want || err != nil {
 					t.Fatalf("Sum of %d times %d at %d places: %+v, %v; want %+v", n, v[0], p[0], got, err, want)
 				}
+				if got, err := x.Mul(make([]int64, n), y); one.IsInt64() != (err == nil) || err == nil && (slices.Min(got.Coeffs) != one.Int64() || slices.Max(got.Coeffs) != one.Int64()) {
+					t.Fatalf("Mul of %d rows of %d and %d at %d and %d places: %v, %v; want %s", n, v[0], v[1], p[0], p[1], got, err, one)
+				}
 				checkDot(t, x, y, new(big.Int).Mul(one, integer(int64(n))), &ok, &bad)
+				x.Coeffs[0], y.Coeffs[0] = 0, 0 // kernels may choose their way by the first row
+				checkDot(t, x, y, new(big.Int).Mul(one, integer(int64(n-1))), &ok, &bad)
 				if v[0] != -1<<63 {
 					for i := range n / 2 { // cancels to zero or one product
-						x.Coeffs[i] = -v[0]
+						x.Coeffs[n-1-i] = -v[0]
 					}
-					checkDot(t, x, y, new(big.Int).Mul(one, integer(int64(n-n/2*2))), &ok, &bad)
+					checkDot(t, x, y, new(big.Int).Mul(one, integer(int64(n-1-n/2*2))), &ok, &bad)
 				}
 			}
 		}
@@ -148,6 +165,140 @@ func TestColumnTotals(t *testing.T) {
 	t.Logf("%d totals fit, %d do not", ok, bad)
 	if ok < 100 || bad < 50 {
 		t.Error("too few cases on one side of the limit")
+	}
+}
+
+// TestColumnDotRounding misleads kernels that add rounded products: by two huge ones 8 rows or a multiple of that
+// apart that cancel, and by products below 2^108 with alternating signs whose rounding errors have the same sign. In
+// the last columns, one block of small products takes a total from 2^127 - 2^64 + 1 past 2^127.
+func TestColumnDotRounding(t *testing.T) {
+	r := rand.New(rand.NewPCG(7, 8))
+	var ok, bad int
+	check := func(x, y []int64) {
+		t.Helper()
+		sum := new(big.Int)
+		for i, v := range x {
+			sum.Add(sum, new(big.Int).Mul(integer(v), integer(y[i])))
+		}
+		checkDot(t, Column{x, 0}, Column{y, 0}, sum, &ok, &bad)
+	}
+	for n := 9; n <= 72; n++ {
+		for i := range n - 8 {
+			x, y := make([]int64, n), make([]int64, n)
+			for k := range n {
+				x[k], y[k] = r.Int64()>>20, r.Int64()>>20
+			}
+			j := i + 8*(1+r.IntN((n-i-1)/8))
+			x[i], y[i], x[j], y[j] = 1<<63-1, 1<<63-1, 1<<63-1, 1-1<<63
+			check(x, y)
+		}
+	}
+	for n := 8; n <= 512; n *= 2 {
+		x, y := make([]int64, n), make([]int64, n)
+		for i := range n {
+			sign, most := int64(1-i/8%2*2), int64(0)
+			for range 200 {
+				v, w := int64(1<<54+r.IntN(1<<40)), int64(1<<54-1<<44-r.IntN(1<<40))
+				if i < 8 || i >= n-8 {
+					w /= 2 // from the middle of a sum's range to one end, whichever row is first
+				}
+				rounded := (int64(float64(v))*int64(float64(w)) + 1<<55) &^ (1<<56 - 1)
+				if e := (rounded - v*w) * sign; e > most {
+					most, x[i], y[i] = e, v, w*sign
+				}
+			}
+		}
+		check(x, y)
+	}
+	for _, small := range [][][2]int64{{{1 << 32, 1 << 32}}, {{8191 << 20, 1 << 31}, {1 << 50, 1}, {1 << 50, 1}}} {
+		x, y := make([]int64, 40), make([]int64, 40)
+		x[0], y[0], x[1], y[1] = -1<<63, -1<<63, 1<<63-1, 1<<63-1
+		for i, v := range small {
+			x[8+i], y[8+i] = v[0], v[1]
+		}
+		check(x, y)
+	}
+}
+
+// TestColumnDotLarge puts a large product into every row of a column of small ones, alone and with a later row that
+// cancels it. The AVX-512 kernel must then leave its loop for small products, in any of its blocks of 512 rows.
+func TestColumnDotLarge(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	var ok, bad int
+	for _, n := range []int{16, 40, 1100} {
+		x, y, sum := Column{make([]int64, n), 2}, Column{make([]int64, n), 2}, new(big.Int)
+		set := func(i int, v, w int64) (int64, int64) {
+			a, b := x.Coeffs[i], y.Coeffs[i]
+			sum.Sub(sum, new(big.Int).Mul(integer(a), integer(b))).Add(sum, new(big.Int).Mul(integer(v), integer(w)))
+			x.Coeffs[i], y.Coeffs[i] = v, w
+			return a, b
+		}
+		for i := range n {
+			set(i, r.Int64()>>23, r.Int64()>>23)
+		}
+		for i := range n {
+			for _, v := range []int64{1 << 46, 1<<52 - 1, 1 << 55, 1<<63 - 1} {
+				a, b := set(i, v, -v)
+				checkDot(t, x, y, sum, &ok, &bad)
+				if j := i + 32; j < n { // the same lane of the same register
+					c, d := set(j, v, v)
+					checkDot(t, x, y, sum, &ok, &bad)
+					set(j, c, d)
+				}
+				set(i, a, b)
+			}
+		}
+	}
+}
+
+// TestColumnBlocks puts a few values next to the limits of int32 into long columns that fit int32. Kernels for
+// int32 must leave every block with a larger value to the exact kernels, also if dst is one of the inputs.
+func TestColumnBlocks(t *testing.T) {
+	r, limits := rand.New(rand.NewPCG(3, 4)), []int64{1<<31 - 1, 1 << 31, -1 << 31, -1<<31 - 1}
+	var ok, bad int
+	for range 2000 {
+		n, p, q := 1000+r.IntN(1400), r.IntN(10), r.IntN(10)
+		x, y, total := make([]int64, n), make([]int64, n), new(big.Int)
+		for i := range n {
+			x[i], y[i] = int64(int32(r.Uint32())), int64(int32(r.Uint32()))
+		}
+		for range r.IntN(4) {
+			i, v, w := r.IntN(n-2), limits[r.IntN(4)], limits[r.IntN(4)]
+			x[i], y[i], x[i^2], y[i^2] = v, w, v, w // Dot adds these products first: 2^63 for -2^31
+		}
+		for i, v := range x {
+			total.Add(total, integer(v*y[i]))
+		}
+		checkDot(t, Column{x, uint8(p)}, Column{y, uint8(q)}, total, &ok, &bad)
+		a, b := int64(divisors[max(q-p, 0)]), int64(divisors[max(p-q, 0)])
+		for op, f := range []func(Column, []int64, Column) (Column, error){Column.Add, Column.Sub, Column.Mul} {
+			xs, ys := slices.Clone(x), slices.Clone(y)
+			got, err := f(Column{xs, uint8(p)}, [][]int64{make([]int64, n), xs, ys}[r.IntN(3)], Column{ys, uint8(q)})
+			if err != nil {
+				t.Fatalf("operation %d on %d rows at %d and %d: %v", op, n, p, q, err)
+			}
+			for i, v := range got.Coeffs {
+				if want := []int64{x[i]*a + y[i]*b, x[i]*a - y[i]*b, x[i] * y[i]}[op]; v != want {
+					t.Fatalf("operation %d on %d and %d at %d and %d, row %d of %d: %d, want %d", op, x[i], y[i], p, q, i, n, v, want)
+				}
+			}
+		}
+	}
+}
+
+// TestColumnInPlace has a row with a product that does not fit int64 and a sum that does. The rows before it must
+// not be computed again, because dst is x.
+func TestColumnInPlace(t *testing.T) {
+	for n := range 600 {
+		x, y, want := make([]int64, n+1), make([]int64, n+1), make([]int64, n+1)
+		for i := range x {
+			x[i], y[i], want[i] = int64(i), 7, int64(i)*10+7
+		}
+		row := n * 5 / 7
+		x[row], y[row], want[row] = 1<<63/10+1, -10, 1<<63-8
+		if got, err := (Column{x, 3}).Add(x, Column{y, 4}); err != nil || !slices.Equal(got.Coeffs, want) {
+			t.Fatalf("row %d of %d: %v, %v", row, n+1, got, err)
+		}
 	}
 }
 
@@ -173,7 +324,10 @@ func TestColumnMulLimit(t *testing.T) {
 // TestColumnEveryRow puts the only overflow in each row in turn, so no vector lane or tail can miss it.
 func TestColumnEveryRow(t *testing.T) {
 	const most, least = 1<<63 - 1, -1 << 63
-	for n := 1; n <= 67; n++ {
+	for n := range 69 {
+		if n == 68 {
+			n = 1100 // for kernels that take long columns only
+		}
 		for row := range n {
 			for _, tc := range []struct {
 				f       func(Column, []int64, Column) (Column, error)
@@ -188,10 +342,18 @@ func TestColumnEveryRow(t *testing.T) {
 				{Column.Sub, 0, least, -1, least, 3, 3, most},
 				{Column.Add, most/10 + 1, 0, most / 10, 7, 3, 4, most},
 				{Column.Sub, 0, least/10 - 1, 7, least / 10, 4, 3, most},
+				{Column.Add, most / 10, 8, most / 10, 7, 3, 4, most},
+				{Column.Sub, most / 10, -8, most / 10, -7, 3, 4, most},
+				{Column.Sub, most, -1, most - 10, -1, 4, 3, most},
+				{Column.Add, 1, most, -1, most, 3, 4, most - 10},
+				{Column.Sub, 1, least, -1, least, 3, 4, most - 9},
+				{Column.Sub, least, 1, least, -1, 4, 3, least + 10},
 				{Column.Add, 1, 0, 1, least, 0, 19, 1e19 - 1<<63}, // 10^19 does not fit int64
 				{Column.Sub, 0, 1, least, -1, 19, 0, 1e19 - 1<<63},
 				{Column.Mul, 1 << 32, 1 << 31, 1 << 32, -1 << 31, 3, 3, least},
 				{Column.Mul, least, -1, least, 1, 3, 3, least},
+				{Column.Mul, 89547301328687144, 103, 89547301328687143, 103, 3, 3, most - 78}, // 2^63 + 24 rounds to 2^63 - 1024
+				{Column.Add, -1392688886889162329, least + 1, 1392688886889162329, least + 1, 3, 4, 10*1392688886889162329 + least + 1},
 				{Column.Mul, most, 10, most, 9, 19, 1, most/10*9 + 6},
 			} {
 				xs, ys, dst := make([]int64, n+1)[1:], make([]int64, n), make([]int64, n+1)[1:] // not aligned to 16 bytes
@@ -200,6 +362,9 @@ func TestColumnEveryRow(t *testing.T) {
 					t.Fatalf("row %d of %d, %d and %d: %v, %v; want ErrOverflow", row, n, tc.a, tc.b, got, err)
 				}
 				xs[row], ys[row] = tc.c, tc.d
+				for i := range dst {
+					dst[i] = 5 // stays if a kernel leaves the row out
+				}
 				got, err := tc.f(Column{xs, tc.p}, dst, Column{ys, tc.q})
 				if err != nil {
 					t.Fatalf("row %d of %d, %d and %d: %v", row, n, tc.c, tc.d, err)

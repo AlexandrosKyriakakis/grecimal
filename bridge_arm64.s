@@ -17,14 +17,6 @@ TEXT ·parse(SB),NOSPLIT|NOFRAME,$0-40
 	B gre_parse(SB)
 #endif
 
-TEXT ·sum64(SB),$0-56
-	MOVD x_base+0(FP), R0
-	MOVD x_len+8(FP), R1
-	MOVBU p+24(FP), R2
-	MOVD $ret+32(FP), R8
-	RUST(gre_sum64)
-	RET
-
 TEXT ·dot64(SB),$0-80
 	MOVD x_base+0(FP), R0
 	MOVD y_base+24(FP), R1

@@ -1,90 +1,67 @@
 package grecimal
 
-//go:noescape
-func add512(dst, x, y []int64) bool
+import "unsafe"
 
-//go:noescape
-func sub512(dst, x, y []int64) bool
-
-//go:noescape
-func mul512(dst, x, y []int64) bool
-
-// mix64 sets dst to x*a + y*b for a positive multiple of 4 rows and returns the number of rows. It stops before
-// the 4 rows where a product or a sum does not fit int64, so the inputs are intact from there on.
+// add, sub and mul set dst to x + y, x - y and x*y for 1 to chunk rows and report whether every result fits int64.
 //
 //go:noescape
-func mix64(dst, x, y []int64, a, b int64) int
+func add(dst, x, y *int64, n int) bool
 
-// mix512 sets dst to x*a + y*b for a positive multiple of 8 rows and reports whether every result fits int64.
-// One of a and b is 1 or -1, and fa and fb are the same numbers.
+//go:noescape
+func sub(dst, x, y *int64, n int) bool
+
+//go:noescape
+func mul(dst, x, y *int64, n int) bool
+
+// mix does the same for x*10^k + y, or x*10^k - y if op is 1, or y - x*10^k if op is 2.
 //
 //go:noescape
-func mix512(dst, x, y []int64, a, b int64, fa, fb float64) bool
+func mix(dst, x, y *int64, n int, k, op uint8) bool
 
-// dot128 and dot512 take a positive multiple of 8 rows, at most chunk. The two's complement total is right if
-// ok is true. dot128 fails if a partial sum needs more than 128 bits, dot512 if a product reaches about 2^111.
+// dot returns the sum of 1 to chunk products.
 //
 //go:noescape
-func dot128(x, y []int64) (lo, hi uint64, ok bool)
+func dot(x, y *int64, n int) total
+
+// dot128 is dot without AVX-512. It leaves partial sums of more than 128 bits to dotExact.
+//
+//go:noescape
+func dot128(x, y *int64, n int) total
+
+// dot256 and dot512 take a positive multiple of 8 rows. dot256 fails if a partial sum needs more than 128 bits.
+//
+//go:noescape
+func dot256(x, y []int64) (lo, hi uint64, ok bool)
 
 //go:noescape
-func dot512(x, y []int64) (lo, hi uint64, ok bool)
+func dot512(x, y []int64) (lo, hi, top uint64)
 
-// whole computes a positive multiple of 8 rows without rescaling and reports whether every result fits int64.
-func whole(dst, x, y []int64, op uint8) bool {
-	switch {
-	case useAVX512 && op == addRows:
-		return add512(dst, x, y)
-	case useAVX512 && op == subRows:
-		return sub512(dst, x, y)
-	case useAVX512:
-		return mul512(dst, x, y)
-	case op == addRows:
-		return add64(dst, x, y)
-	case op == subRows:
-		return sub64(dst, x, y)
+// dotWide is dot for more rows than that computes itself.
+func dotWide(x, y *int64, n int) (t total) {
+	k := n &^ 7
+	xs, ys := unsafe.Slice(x, n), unsafe.Slice(y, n)
+	if useAVX512 && hasIFMA {
+		t.lo, t.hi, t.top = dot512(xs[:k], ys[:k])
+	} else {
+		ok := false
+		if useAVX2 {
+			t.lo, t.hi, ok = dot256(xs[:k], ys[:k])
+			t.top = uint64(int64(t.hi) >> 63)
+		}
+		if !ok {
+			return dot128(x, y, n)
+		}
 	}
-	return mul64(dst, x, y)
+	if k < n {
+		t = t.add(dot(&xs[k], &ys[k], n-k))
+	}
+	return t
 }
 
-// mixed sets dst to x*a + y*b or x*a - y*b, where a or b is 1, for the first rows and returns their number. ok is
-// false if a result does not fit int64.
-func mixed(dst, x, y []int64, a, b uint64, op uint8) (rows int, ok bool) {
-	c, f := int64(b), float64(b)
-	if op == subRows {
-		c, f = -c, -f
-	}
-	k := len(x) &^ 7
-	switch {
-	case k == 0:
-		return 0, true
-	case useAVX512:
-		return k, mix512(dst[:k], x[:k], y[:k], int64(a), c, float64(a), f)
-	case a|b >= 1<<63:
-		return 0, true
-	}
-	return mix64(dst[:k], x[:k], y[:k], int64(a), c), true
-}
+// sum256 and sumRust are sum64 for 0 to chunk rows.
+//
+//go:noescape
+func sum256(x []int64, p uint8) Decimal
 
-// dotRows returns the total of the first rows and their number.
-func dotRows(x, y []int64, p uint8) (total, int) {
-	k := len(x) &^ 7
-	if p > MaxPrec {
-		return widen(dot64(x, y, p)), len(x)
-	}
-	if k == 0 {
-		return total{}, 0
-	}
-	var lo, hi uint64
-	ok := false
-	if useAVX512 && k >= 32 {
-		lo, hi, ok = dot512(x[:k], y[:k])
-	}
-	if !ok {
-		lo, hi, ok = dot128(x[:k], y[:k])
-	}
-	if !ok {
-		return total{}, 0
-	}
-	return total{lo, hi, uint64(int64(hi) >> 63)}, k
-}
+//go:noescape
+func sumRust(x []int64, p uint8) Decimal
