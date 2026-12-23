@@ -104,6 +104,14 @@ func exact(t *testing.T, x, y raw, exp int8, places, mode uint8) {
 		if got, err := grecimal.NewFromFloat32(w); got != want || err != nil {
 			t.Fatalf("NewFromFloat32(%g) = %v, %v", w, got, err)
 		}
+	} else if math.Abs(float64(w)) == float64(float32(1e-19)) { // zerodecimal v1.1.0 rejects float32(1e-19); strconv prints 1e-19
+		want := grecimal.MustNew(1, -19)
+		if w < 0 {
+			want = want.Neg()
+		}
+		if got, err := grecimal.NewFromFloat32(w); got != want || err != nil {
+			t.Fatalf("NewFromFloat32(%g) = %v, %v", w, got, err)
+		}
 	} else {
 		compare(t, "NewFromFloat32", result(grecimal.NewFromFloat32(w)), result(z.NewFromFloat32(w)))
 	}
