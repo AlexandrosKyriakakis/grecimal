@@ -40,7 +40,7 @@ func fromFloat(f float64, size int) (Decimal, error) {
 		return Decimal{}, ErrInvalidFloat
 	case a >= 0x1p128:
 		return Decimal{}, ErrOverflow
-	case a != 0 && a < 1e-19:
+	case a != 0 && (a < float64(float32(1e-19)) || size == 64 && a < 1e-19):
 		return Decimal{}, ErrPrecOutOfRange
 	case a < 1<<24 || size == 64 && a < 1<<53:
 		if n := int64(f); float64(n) == f {
@@ -89,22 +89,30 @@ func trimFloat(n uint64, p uint32, f float64) Decimal {
 // This is the Schubfach method (R. Giulietti, The Schubfach way to render doubles). Its p is the
 // least for which some n/10^p, and so the nearest one, always lies between the midpoints to the
 // neighbors. At most one n/10^(p-1) does. As p <= 27, 5^p fits a word and all values are exact. A
-// midpoint has more than p places, so it is never one of these decimals. The lower neighbor of a
-// power of two is closer, but that changes none of the 63 results in this range.
+// midpoint has more than p places, so it is never one of these decimals. For a power of two, the
+// lower neighbor is half as far away, so the interval has width 3/4 of a normal ULP (shifting p by
+// log10(4/3) ≈ 512/4096) and the lower midpoint is 4*m - 1 instead of 4*m - 2.
 func shortest(m uint64, e int) (n uint64, p uint32) {
-	p = uint32(-(e * 1233 >> 12)) // minus the floor of log10(2^e)
+	step, bias := uint64(2), 0
+	if m&(m-1) == 0 {
+		step, bias = 1, 512
+	}
+	p = uint32(-((e*1233 - bias) >> 12)) // minus the floor of log10(2^e), or log10(3/4 * 2^e) for a power of two
 	ten := tenPower(uint8(p))
 	five := ten.hi<<(-p&63) | ten.lo>>(p&63)
 	s := bits.LeadingZeros64(five)
 	five <<= s & 63
-	h := (64 + e + int(p) - s) & 63          // 1 to 4
-	v, rest := bits.Mul64(4*m<<h, five)      // 4*m*2^e*10^p and its fraction
-	lower, _ := bits.Mul64((4*m-2)<<h, five) // the same for the midpoints
+	h := (64 + e + int(p) - s) & 63             // 1 to 4
+	v, rest := bits.Mul64(4*m<<h, five)         // 4*m*2^e*10^p and its fraction
+	lower, _ := bits.Mul64((4*m-step)<<h, five) // the same for the midpoints
 	upper, _ := bits.Mul64((4*m+2)<<h, five)
 	if rest != 0 {
 		v |= 1
 	}
 	n = (v + 1 + v>>2&1) / 4 // the nearest integer, or the even one of two
+	if 4*n <= lower {
+		n++
+	}
 	q := v / 40
 	if q*40+40 <= upper {
 		q++

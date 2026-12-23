@@ -27,7 +27,7 @@ func shortestText(f float64, size int) (Decimal, error) {
 		m.Mul(m, ten[-p])
 		p = 0
 	}
-	if a != 0 && (a < 1e-19 || p > maxPrec) {
+	if a != 0 && p > maxPrec {
 		return Decimal{}, ErrPrecOutOfRange
 	}
 	return value{f < 0, m, p}.canonical()
@@ -41,6 +41,25 @@ func TestFloats(t *testing.T) {
 		}
 		if want, werr := shortestText(f, size); got != want || err != werr {
 			t.Fatalf("%v with %d bits: got %+v %v, want %+v %v", f, size, got, err, want, werr)
+		}
+	}
+	for _, f := range []float32{float32(1e-19), -float32(1e-19)} {
+		check(float64(f), 32)
+	}
+	for k := -63; k < 0; k++ {
+		f := float32(math.Ldexp(1, k))
+		n, p := shortest(1<<23, k-23)
+		for p > 0 && n%10 == 0 {
+			n /= 10
+			p--
+		}
+		text, expStr, _ := strings.Cut(strconv.FormatFloat(float64(f), 'e', -1, 32), "e")
+		digits := strings.Replace(text, ".", "", 1)
+		exp, _ := strconv.Atoi(expStr)
+		wantN, _ := strconv.ParseUint(digits, 10, 64)
+		wantP := uint32(len(digits) - 1 - exp)
+		if n != wantN || p != wantP {
+			t.Fatalf("shortest(2^%d) = %de-%d, want %de-%d", k, n, p, wantN, wantP)
 		}
 	}
 	for e := -66; e < 132; e++ { // the next lower neighbor of a power of two is closer than the next higher one
